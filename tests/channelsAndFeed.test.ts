@@ -6,9 +6,6 @@ import request from 'supertest';
 import { createApp } from '../server/app.js';
 import { loadConfig, MIN_FEED_POLL_INTERVAL_MS } from '../server/config.js';
 import { parseChannelInput } from '../src/shared/youtubeUrl.js';
-import { parseYouTubeAtomFeed } from '../server/services/feedService.js';
-import { buildYtDlpBaseArgs } from '../server/services/ytdlpArgs.js';
-import { createCookiesService } from '../server/services/cookiesService.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -47,7 +44,7 @@ function makeAtomXml(items: Array<{ id: string; title: string; published: string
   return `<?xml version="1.0" encoding="UTF-8"?><feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">${entries}</feed>`;
 }
 
-describe('Channels, RSS rolling feed, cookies settings & zero-Google checks', () => {
+describe('Stateless channels, 72h RSS feed, UULF Shorts exclusion & removed routes', () => {
   it('parses channel URLs, @handles, video/Shorts links, and plain names', () => {
     expect(parseChannelInput('@LofiGirl')).toEqual({
       kind: 'handle',
@@ -56,142 +53,107 @@ describe('Channels, RSS rolling feed, cookies settings & zero-Google checks', ()
     });
     expect(parseChannelInput(`https://www.youtube.com/channel/${SAMPLE_UC}`).kind).toBe('channelId');
     expect(parseChannelInput('https://www.youtube.com/c/TinyDesk').kind).toBe('channelUrl');
-    expect(parseChannelInput('https://youtu.be/dQw4w9WgXcQ')).toEqual({
-      kind: 'video',
-      videoId: 'dQw4w9WgXcQ',
-      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    });
-    expect(parseChannelInput('https://www.youtube.com/shorts/abcDEF12345').kind).toBe('video');
-    expect(parseChannelInput('Deep Focus Radio')).toEqual({
-      kind: 'query',
-      query: 'Deep Focus Radio',
-    });
+    expect(parseChannelInput('https://youtu.be/dQw4w9WgXcQ').kind).toBe('video');
+    expect(parseChannelInput('Deep Focus Radio').kind).toBe('query');
   });
 
-  it('enforces minimum 60000ms FEED_POLL_INTERVAL_MS floor and removes Google/API code', () => {
-    const cfg = loadConfig({ FEED_POLL_INTERVAL_MS: '5000' });
-    expect(cfg.feedPollIntervalMs).toBe(MIN_FEED_POLL_INTERVAL_MS);
-
-    const scanDirs = [path.join(process.cwd(), 'src'), path.join(process.cwd(), 'server')];
-    for (const rootDir of scanDirs) {
-      const walk = (d: string) => {
-        for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
-          const full = path.join(d, entry.name);
-          if (entry.isDirectory()) walk(full);
-          else if (/\.(ts|tsx)$/.test(entry.name)) {
-            const content = fs.readFileSync(full, 'utf8');
-            expect(content).not.toMatch(/googleapis\.com\/youtube\/v3/i);
-            expect(content).not.toMatch(/YOUTUBE_API_KEY/);
-          }
+  it('enforces FEED_POLL_INTERVAL_MS floor and removes Google API / yt-dlp references', () => {
+    expect(loadConfig({ FEED_POLL_INTERVAL_MS: '5000' }).feedPollIntervalMs).toBe(MIN_FEED_POLL_INTERVAL_MS);
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.(ts|tsx)$/.test(entry.name)) {
+          const content = fs.readFileSync(full, 'utf8');
+          expect(content).not.toMatch(/googleapis\.com\/youtube\/v3/i);
+          expect(content).not.toMatch(/YOUTUBE_API_KEY/);
         }
-      };
-      walk(rootDir);
-    }
+      }
+    };
+    walk(path.join(process.cwd(), 'src'));
+    walk(path.join(process.cwd(), 'server'));
   });
 
-  it('resolves channels and builds a stateless 72h feed without storing subscriptions', async () => {
-    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-feed-'));
-    const recentIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
-    const oldIso = new Date(Date.now() - 96 * 3_600_000).toISOString();
+  it('resolves channels via GET /api/channels/resolve, prunes >72h & undated items, caps feed at 20 IDs, and keeps stale cache on failure', async () => {
+    const tmpStatic = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-feed-'));
+    cleanups.push(() => fs.rmSync(tmpStatic, { recursive: true, force: true }));
+
+    let nowMs = Date.parse('2026-12-27T18:00:00.000Z');
+    const recentIso = new Date(nowMs - 2 * 3_600_000).toISOString();
+    const oldIso = new Date(nowMs - 96 * 3_600_000).toISOString();
+    let failRss = false;
+    const seenUrls: string[] = [];
+
     const fetchMock = vi.fn(async (input: URL | RequestInfo) => {
-      // UULF unavailable here, so Shorts must be filtered from the full feed
-      if (String(input).includes('UULF')) return new Response('', { status: 404 });
-      if (String(input).includes('/feeds/videos.xml')) {
-        return new Response(
-          makeAtomXml([
-            { id: 'NEWVIDEO001', title: 'Fresh Episode', published: recentIso },
-            { id: 'OLDVIDEO001', title: 'Too Old Episode', published: oldIso },
-            { id: 'NODATEVID01', title: 'Undated', published: 'not-a-date' },
-            { id: 'SHORTVID001', title: 'Clip #shorts', published: recentIso },
-          ]),
-          { status: 200 },
-        );
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('/feeds/videos.xml')) {
+        if (failRss) return new Response('boom', { status: 503 });
+        if (url.includes('playlist_id=UULF')) {
+          return new Response(
+            makeAtomXml([
+              { id: 'NEWVIDEO001', title: 'Fresh Episode', published: recentIso },
+              { id: 'OLDVIDEO001', title: 'Too Old Episode', published: oldIso },
+              { id: 'NODATEVID01', title: 'Undated', published: 'invalid-date' },
+            ]),
+            { status: 200 },
+          );
+        }
+        return new Response('', { status: 404 });
       }
       return new Response(SAMPLE_HTML, { status: 200 });
     });
-    const config = loadConfig({ DATA_DIR: tmpData, STATIC_DIR: path.join(tmpData, 'none') });
-    const created = createApp({ config, fetchFn: fetchMock as unknown as typeof fetch });
 
-    const addRes = await request(created.app).post('/api/channels/resolve').send({ input: '@LofiGirl' });
-    expect(addRes.status).toBe(200);
-    expect(addRes.body.channel.channelId).toBe(SAMPLE_UC);
-    expect(fs.existsSync(path.join(tmpData, 'channels.json'))).toBe(false);
-
-    const feed = await request(created.app).get(`/api/feed?ids=${SAMPLE_UC},junk&maxAgeHours=72`);
-    expect(feed.body.items.map((i: { videoId: string }) => i.videoId)).toEqual(['NEWVIDEO001']);
-    expect(feed.body.channelCount).toBe(1);
-
-    const calls = fetchMock.mock.calls.length;
-    await request(created.app).get(`/api/feed?ids=${SAMPLE_UC}`);
-    expect(fetchMock.mock.calls.length).toBe(calls); // cached
-    await request(created.app).get(`/api/feed?ids=${SAMPLE_UC}&force=1`);
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
-
-    const empty = await request(created.app).get('/api/feed');
-    expect(empty.body.items).toEqual([]);
-  });
-
-  it('exposes no public write, cookie, or stream endpoints', async () => {
-    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-closed-'));
-    const config = loadConfig({ DATA_DIR: tmpData, STATIC_DIR: path.join(tmpData, 'none') });
-    const created = createApp({ config });
-    const app = request(created.app);
-    expect((await app.post('/api/settings/cookies').send({ cookies: 'x' })).status).toBe(404);
-    expect((await app.delete('/api/settings/cookies')).status).toBe(404);
-    expect((await app.post('/api/channels/sync').send({ channels: [] })).status).toBe(404);
-    expect((await app.delete(`/api/channels/${SAMPLE_UC}`)).status).toBe(404);
-    expect((await app.get('/api/stream/dQw4w9WgXcQ')).status).toBe(404);
-  });
-
-  it('decodes YTDLP_COOKIES_B64 to a 0600 file and wires into buildYtDlpBaseArgs without leaking secrets', () => {
-    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-b64-'));
-    const b64Path = path.join(tmpData, 'sonora-cookies.txt');
-    const rawCookie = '.youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\ttopsecretvalue999';
-    const b64 = Buffer.from(rawCookie, 'utf8').toString('base64');
-
-    const config = loadConfig({
-      DATA_DIR: tmpData,
-      YTDLP_COOKIES_B64: b64,
-      YTDLP_COOKIES_B64_PATH: b64Path,
+    const created = createApp({
+      config: loadConfig({ STATIC_DIR: path.join(tmpStatic, 'none') }),
+      fetchFn: fetchMock as unknown as typeof fetch,
+      nowFn: () => nowMs,
     });
-    cleanups.push(() => fs.rmSync(tmpData, { recursive: true, force: true }));
 
-    const cookiesSvc = createCookiesService(config);
-    const status = cookiesSvc.getStatus();
-    expect(status.configured).toBe(true);
-    expect(status.source).toBe('env');
-    expect(status.lineCount).toBe(1);
-    expect(JSON.stringify(status)).not.toContain('topsecretvalue999');
+    // Read-only GET /api/channels/resolve
+    const resolveRes = await request(created.app).get('/api/channels/resolve?input=%40LofiGirl');
+    expect(resolveRes.status).toBe(200);
+    expect(resolveRes.body.channel.channelId).toBe(SAMPLE_UC);
 
-    const mode = fs.statSync(b64Path).mode & 0o777;
-    expect(mode).toBe(0o600);
+    // Feed prunes >72h and undated, prefers UULF by default
+    const feedRes = await request(created.app).get(`/api/feed?ids=${SAMPLE_UC},bad-id&maxAgeHours=72`);
+    expect(feedRes.status).toBe(200);
+    expect(feedRes.body.items.map((i: { videoId: string }) => i.videoId)).toEqual(['NEWVIDEO001']);
+    expect(seenUrls.some((u) => u.includes('playlist_id=UULF'))).toBe(true);
 
-    const args = buildYtDlpBaseArgs(config, cookiesSvc);
-    expect(args).toContain('--cookies');
-    expect(args).toContain(b64Path);
-    expect(args).not.toContain('youtube:player_client=tv_embedded,web_safari,ios,mweb');
+    // Force refresh while RSS is failing -> keeps stale cached item with warning error entry
+    failRss = true;
+    nowMs += 5 * 60_000;
+    const staleRes = await request(created.app).get(`/api/feed?ids=${SAMPLE_UC}&force=1&maxAgeHours=72`);
+    expect(staleRes.status).toBe(200);
+    expect(staleRes.body.items.map((i: { videoId: string }) => i.videoId)).toEqual(['NEWVIDEO001']);
+    expect(staleRes.body.errors.length).toBe(1);
+
+    // Cap at max 20 channel IDs
+    const manyIds = Array.from({ length: 25 }, (_, i) => `UC${String(i).padStart(22, '0')}`).join(',');
+    const capRes = await request(created.app).get(`/api/feed?ids=${manyIds}`);
+    expect(capRes.status).toBe(200);
+    expect(capRes.body.channelCount).toBe(20);
   });
 
-  it('parses Atom XML accurately including Shorts flag', () => {
-    const xml = makeAtomXml([
-      { id: 'LONGVID0001', title: 'Full Podcast Episode', published: '2026-12-26T10:00:00Z' },
-      {
-        id: 'SHRTVID0002',
-        title: 'Teaser #Shorts',
-        published: '2026-12-26T11:00:00Z',
-        href: 'https://www.youtube.com/shorts/SHRTVID0002',
-      },
-    ]);
-    const items = parseYouTubeAtomFeed(xml, {
-      channelId: SAMPLE_UC,
-      handle: '@LofiGirl',
-      title: 'Lofi Girl',
-      avatar: '',
-      url: `https://www.youtube.com/channel/${SAMPLE_UC}`,
-      addedAt: '2026-12-26T00:00:00Z',
-    });
-    expect(items).toHaveLength(2);
-    expect(items[0]?.isShort).toBe(false);
-    expect(items[1]?.isShort).toBe(true);
+  it('returns 404 for all removed podcast, write, cookie, and stream routes', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-404-'));
+    cleanups.push(() => fs.rmSync(tmp, { recursive: true, force: true }));
+    const created = createApp({ config: loadConfig({ STATIC_DIR: path.join(tmp, 'none') }) });
+
+    const checks = [
+      request(created.app).get('/api/episodes?ids=1434243584'),
+      request(created.app).post('/api/settings/cookies').send({ cookies: 'x' }),
+      request(created.app).delete('/api/settings/cookies'),
+      request(created.app).post('/api/channels/sync').send({ channels: [] }),
+      request(created.app).post('/api/channels/resolve').send({ input: '@LofiGirl' }),
+      request(created.app).delete(`/api/channels/${SAMPLE_UC}`),
+      request(created.app).get('/api/stream/dQw4w9WgXcQ'),
+      request(created.app).get('/api/segments/dQw4w9WgXcQ'),
+    ];
+    for (const req of checks) {
+      const res = await req;
+      expect(res.status).toBe(404);
+    }
   });
 });

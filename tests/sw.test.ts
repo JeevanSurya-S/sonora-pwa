@@ -99,55 +99,61 @@ function loadServiceWorkerHarness() {
 }
 
 describe('Service Worker cache version and audio/Range exclusion', () => {
-  it('installs sonora-shell-v2 and clears older cache versions on activate', async () => {
+  it('installs sonora-shell-v3 and clears older cache versions on activate', async () => {
     const sw = loadServiceWorkerHarness();
     await sw.dispatchInstall();
-    expect(sw.cachesMock.open).toHaveBeenCalledWith('sonora-shell-v2');
+    expect(sw.cachesMock.open).toHaveBeenCalledWith('sonora-shell-v3');
 
-    await sw.dispatchActivate(['sonora-shell-v1', 'sonora-shell-v2']);
+    await sw.dispatchActivate(['sonora-shell-v1', 'sonora-shell-v2', 'sonora-shell-v3']);
     expect(sw.cachesMock.delete).toHaveBeenCalledWith('sonora-shell-v1');
-    expect(sw.cachesMock.delete).not.toHaveBeenCalledWith('sonora-shell-v2');
+    expect(sw.cachesMock.delete).toHaveBeenCalledWith('sonora-shell-v2');
+    expect(sw.cachesMock.delete).not.toHaveBeenCalledWith('sonora-shell-v3');
   });
 
-  it('explicitly bypasses audio destinations, audio files, /api/*, Range requests, and cross-origin URLs', () => {
+  it('explicitly bypasses audio/video destinations, audio files, /api/*, Range requests, and cross-origin URLs', () => {
     const sw = loadServiceWorkerHarness();
 
-    const audioDestEvent = sw.dispatchFetch('https://sonora.example/media/ep1', {
-      destination: 'audio',
-    });
-    expect(audioDestEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/media/ep1', { destination: 'audio' }).respondWith,
+    ).not.toHaveBeenCalled();
 
-    const mp3Event = sw.dispatchFetch('https://sonora.example/audio/episode.mp3');
-    expect(mp3Event.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/media/v1', { destination: 'video' }).respondWith,
+    ).not.toHaveBeenCalled();
 
-    const episodesEvent = sw.dispatchFetch('https://sonora.example/api/episodes?ids=1434243584');
-    expect(episodesEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/audio/track.mp4').respondWith,
+    ).not.toHaveBeenCalled();
 
-    const streamEvent = sw.dispatchFetch('https://sonora.example/api/stream/dQw4w9WgXcQ');
-    expect(streamEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/api/relay?url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback')
+        .respondWith,
+    ).not.toHaveBeenCalled();
 
-    const strictStreamEvent = sw.dispatchFetch(
-      'https://sonora.example/api/stream/dQw4w9WgXcQ?sb=1&categories=sponsor',
-      { headers: { Range: 'bytes=0-1' } },
-    );
-    expect(strictStreamEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/api/instances').respondWith,
+    ).not.toHaveBeenCalled();
 
-    const searchEvent = sw.dispatchFetch('https://sonora.example/api/search?q=lofi');
-    expect(searchEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/api/search?q=lofi').respondWith,
+    ).not.toHaveBeenCalled();
 
-    const staticRangeEvent = sw.dispatchFetch('https://sonora.example/some-file.m4a', {
-      headers: { Range: 'bytes=0-100' },
-    });
-    expect(staticRangeEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://sonora.example/some-file.m4a', {
+        headers: { Range: 'bytes=0-100' },
+      }).respondWith,
+    ).not.toHaveBeenCalled();
 
-    const crossOriginAudioEvent = sw.dispatchFetch('https://cdn.example.com/podcast/ep1.mp3', {
-      destination: 'audio',
-      headers: { Range: 'bytes=0-1023' },
-    });
-    expect(crossOriginAudioEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://rr1---sn-a.googlevideo.com/videoplayback', {
+        destination: 'audio',
+        headers: { Range: 'bytes=0-1023' },
+      }).respondWith,
+    ).not.toHaveBeenCalled();
 
-    const crossOriginImgEvent = sw.dispatchFetch('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
-    expect(crossOriginImgEvent.respondWith).not.toHaveBeenCalled();
+    expect(
+      sw.dispatchFetch('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg').respondWith,
+    ).not.toHaveBeenCalled();
   });
 
   it('intercepts same-origin app shell assets and navigation requests', () => {
