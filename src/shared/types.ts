@@ -87,7 +87,10 @@ export interface Track {
   duration: number;
   thumbnail: string;
   publishedAt: string | null;
+  ageSeconds?: number | null;
 }
+
+export type SearchRecency = 'all' | 'today' | 'week' | 'month';
 
 export interface QueueItem extends Track {
   queueId: string;
@@ -138,7 +141,8 @@ export interface CookiesStatusResponse {
 
 export interface SearchResponse {
   query: string;
-  source: 'yt-dlp';
+  source: 'youtube-html' | 'yt-dlp';
+  recency?: SearchRecency;
   items: Track[];
   nextPageToken: string | null;
   hasMore: boolean;

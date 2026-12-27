@@ -8,6 +8,7 @@ import type {
   PlaylistResponse,
   QueueItem,
   RepeatMode,
+  SearchRecency,
   SleepTimerState,
   SponsorBlockSettings,
   ThemePreference,
@@ -81,6 +82,13 @@ import { ToastStack } from './components/ToastStack.tsx';
 
 const SPEED_CYCLE = [0.75, 1, 1.25, 1.5, 1.75, 2];
 
+const SEARCH_RECENCY_OPTIONS: Array<{ value: SearchRecency; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'today', label: 'Today' },
+  { value: 'week', label: 'This Week' },
+  { value: 'month', label: 'This Month' },
+];
+
 function resolveEffectiveTheme(pref: ThemePreference): 'light' | 'dark' {
   if (pref === 'light' || pref === 'dark') return pref;
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches) {
@@ -117,6 +125,7 @@ export function App() {
   // Search state
   const [query, setQuery] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
+  const [searchRecency, setSearchRecency] = useState<SearchRecency>('all');
   const [results, setResults] = useState<Track[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -124,6 +133,7 @@ export function App() {
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [playlistPreview, setPlaylistPreview] = useState<PlaylistResponse | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
+  const activeQueryIsTextRef = useRef(false);
 
   // Queue & History state (persisted in localStorage)
   const [queue, setQueue] = useState<QueueItem[]>(() => loadQueue());
@@ -506,14 +516,16 @@ export function App() {
     });
   };
 
-  const executeSearch = async (raw: string) => {
+  const executeSearch = async (raw: string, recencyOverride?: SearchRecency) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
 
+    const effectiveRecency = recencyOverride ?? searchRecency;
     setActiveTab('search');
     const parsed = parseYouTubeInput(trimmed);
 
     if (parsed.kind === 'playlist') {
+      activeQueryIsTextRef.current = false;
       setIsSearching(true);
       setPlaylistPreview(null);
       try {
@@ -536,6 +548,7 @@ export function App() {
     }
 
     if (parsed.kind === 'video') {
+      activeQueryIsTextRef.current = false;
       setIsSearching(true);
       try {
         const track = await resolveVideoById(parsed.videoId);
@@ -561,12 +574,13 @@ export function App() {
       return;
     }
 
+    activeQueryIsTextRef.current = true;
     setIsSearching(true);
     setPlaylistPreview(null);
     setActiveQuery(trimmed);
     recordRecentSearch(trimmed);
     try {
-      const resp = await searchTracks(trimmed, { limit: 15 });
+      const resp = await searchTracks(trimmed, { limit: 15, recency: effectiveRecency });
       setResults(resp.items);
       setNextPageToken(resp.nextPageToken);
       setHasMore(resp.hasMore);
@@ -580,11 +594,22 @@ export function App() {
     }
   };
 
+  const handleSelectRecency = (next: SearchRecency) => {
+    setSearchRecency(next);
+    if (activeQueryIsTextRef.current && activeQuery) {
+      void executeSearch(activeQuery, next);
+    }
+  };
+
   const handleLoadMore = async () => {
     if (!activeQuery || !nextPageToken || isLoadingMore) return;
     setIsLoadingMore(true);
     try {
-      const resp = await searchTracks(activeQuery, { limit: 15, pageToken: nextPageToken });
+      const resp = await searchTracks(activeQuery, {
+        limit: 15,
+        pageToken: nextPageToken,
+        recency: searchRecency,
+      });
       setResults((prev) => {
         const seen = new Set(prev.map((t) => t.videoId));
         return [...prev, ...resp.items.filter((t) => !seen.has(t.videoId))];
@@ -831,6 +856,23 @@ export function App() {
               </section>
             )}
 
+            {!playlistPreview && (
+              <div className="h-chips-scroll" role="group" aria-label="Filter search results by upload date">
+                {SEARCH_RECENCY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    id={`btn-search-recency-${opt.value}`}
+                    type="button"
+                    className={`chip compact-chip ${searchRecency === opt.value ? 'active' : ''}`}
+                    aria-pressed={searchRecency === opt.value}
+                    onClick={() => handleSelectRecency(opt.value)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {isSearching && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }} aria-label="Searching">
                 {[0, 1, 2, 3, 4].map((i) => (
@@ -852,6 +894,9 @@ export function App() {
                     {results.length} result{results.length === 1 ? '' : 's'}
                     {activeQuery ? ` for “${activeQuery}”` : ''}
                   </span>
+                  {activeQueryIsTextRef.current && (
+                    <span className="source-tag">Newest first</span>
+                  )}
                 </div>
                 <TrackList
                   tracks={results}

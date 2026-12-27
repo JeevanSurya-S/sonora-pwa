@@ -16,6 +16,10 @@ export interface FeedQueryOptions {
 export interface FeedService {
   getFeed(options?: FeedQueryOptions): FeedResponse;
   refreshFeed(options?: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal }): Promise<FeedResponse>;
+  refreshChannel(
+    channel: ChannelSubscription,
+    options?: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal },
+  ): Promise<FeedItem[]>;
   removeChannelItems(channelId: string): void;
   startPoller(): void;
   stopPoller(): void;
@@ -228,7 +232,10 @@ export function createFeedService(
     try {
       const res = await fetchFn(url, {
         headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
           Accept: 'application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
+          Cookie: 'CONSENT=YES+',
         },
         signal: combined,
       });
@@ -394,6 +401,36 @@ export function createFeedService(
     },
 
     refreshFeed,
+
+    async refreshChannel(
+      channel: ChannelSubscription,
+      options: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal } = {},
+    ): Promise<FeedItem[]> {
+      const maxAgeHours =
+        typeof options.maxAgeHours === 'number' && Number.isFinite(options.maxAgeHours) && options.maxAgeHours >= 0
+          ? options.maxAgeHours
+          : config.feedMaxAgeHours;
+      const excludeShorts = options.excludeShorts ?? lastExcludeShorts;
+
+      try {
+        const items = await fetchChannelFeed(channel, excludeShorts, options.signal);
+        const followedIds = new Set(channelService.listChannels().map((c) => c.channelId));
+        if (followedIds.has(channel.channelId)) {
+          const existingFollowed = storedItems.filter((item) => followedIds.has(item.channelId));
+          storedItems = mergeItems(existingFollowed, items, maxAgeHours);
+          lastErrors = lastErrors.filter((e) => e.channelId !== channel.channelId);
+          lastRefreshedAt = new Date().toISOString();
+        }
+        return items;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Feed fetch failed';
+        lastErrors = [
+          ...lastErrors.filter((e) => e.channelId !== channel.channelId),
+          { channelId: channel.channelId, title: channel.title, error: message },
+        ];
+        throw err;
+      }
+    },
 
     removeChannelItems(channelId: string) {
       storedItems = storedItems.filter((i) => i.channelId !== channelId);

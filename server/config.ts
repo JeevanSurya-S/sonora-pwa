@@ -1,7 +1,8 @@
 import os from 'node:os';
 import path from 'node:path';
 
-export const DEFAULT_PLAYER_CLIENTS = 'tv_embedded,web_safari,ios,mweb';
+export const DEFAULT_PLAYER_CLIENTS = '';
+export const DEFAULT_COOKIES_B64_PATH = '/tmp/sonora-cookies.txt';
 export const MIN_FEED_POLL_INTERVAL_MS = 60_000;
 
 export interface AppConfig {
@@ -15,6 +16,8 @@ export interface AppConfig {
   ytdlpPlayerClients: string;
   ytdlpProxy: string;
   ytdlpCookiesFile: string;
+  ytdlpCookiesB64: string;
+  ytdlpCookiesB64Path: string;
   streamCacheTtlMs: number;
   maxPlaylistItems: number;
   feedMaxAgeHours: number;
@@ -53,6 +56,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     ytdlpPlayerClients: (env.YTDLP_PLAYER_CLIENTS ?? DEFAULT_PLAYER_CLIENTS).trim(),
     ytdlpProxy: (env.YTDLP_PROXY ?? '').trim(),
     ytdlpCookiesFile: (env.YTDLP_COOKIES_FILE ?? '').trim(),
+    ytdlpCookiesB64: (env.YTDLP_COOKIES_B64 ?? '').trim(),
+    ytdlpCookiesB64Path: (env.YTDLP_COOKIES_B64_PATH ?? DEFAULT_COOKIES_B64_PATH).trim(),
     streamCacheTtlMs: parseIntEnv(env.STREAM_CACHE_TTL_MS, 10 * 60 * 1000, 1000),
     maxPlaylistItems: Math.min(100, parseIntEnv(env.MAX_PLAYLIST_ITEMS, 50, 1)),
     feedMaxAgeHours: parseIntEnv(env.FEED_MAX_AGE_HOURS, 72, 0),

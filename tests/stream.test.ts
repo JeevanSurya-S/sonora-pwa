@@ -273,4 +273,50 @@ describe('/api/stream/:videoId Range 206 proxy, errors, recovery & ADTS AAC fall
     expect(capturedArgs).toContain('-ss');
     expect(capturedArgs[capturedArgs.indexOf('-ss') + 1]).toBe('42.00');
   });
+
+  it('retries once with fallback player clients on retryable extraction failure and logs stderr', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let call = 0;
+    const seenArgs: string[][] = [];
+    const runner: ProcessRunner = {
+      run: vi.fn(async (_cmd, args) => {
+        call += 1;
+        seenArgs.push([...args]);
+        if (call === 1) {
+          return { exitCode: 1, stdout: '', stderr: 'ERROR: Sign in to confirm you’re not a bot' };
+        }
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            id: 'FALLBACK001',
+            url: originUrl,
+            ext: 'm4a',
+            acodec: 'mp4a.40.2',
+            filesize: SAMPLE_AUDIO.length,
+            duration: 120,
+          }),
+        };
+      }),
+      spawnStream: vi.fn() as unknown as ProcessRunner['spawnStream'],
+    };
+
+    const created = createApp({ config: loadConfig(), runner });
+    cleanups.push(() => {
+      errSpy.mockRestore();
+      created.cleanup();
+    });
+
+    const res = await request(created.app)
+      .get('/api/stream/FALLBACK001')
+      .set('Range', 'bytes=0-15');
+    expect(res.status).toBe(206);
+    expect(res.headers['content-type']).toBe('audio/mp4');
+    expect(call).toBe(2);
+    expect(seenArgs[0]).not.toContain('--extractor-args');
+    expect(seenArgs[1]).toEqual(
+      expect.arrayContaining(['--extractor-args', 'youtube:player_client=mweb,tv,web_safari']),
+    );
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('not a bot'));
+  });
 });

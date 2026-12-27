@@ -5,6 +5,7 @@ import type {
   CookiesStatusResponse,
   FeedResponse,
   PlaylistResponse,
+  SearchRecency,
   SearchResponse,
   SegmentsResponse,
   SponsorBlockCategory,
@@ -139,11 +140,14 @@ export async function clearCookiesText(): Promise<CookiesStatusResponse> {
 
 export async function searchTracks(
   query: string,
-  options: { limit?: number; pageToken?: string; signal?: AbortSignal } = {},
+  options: { limit?: number; pageToken?: string; recency?: SearchRecency; signal?: AbortSignal } = {},
 ): Promise<SearchResponse> {
   const url = new URL('/api/search', window.location.origin);
   url.searchParams.set('q', query);
   url.searchParams.set('limit', String(options.limit ?? 15));
+  if (options.recency && options.recency !== 'all') {
+    url.searchParams.set('recency', options.recency);
+  }
   if (options.pageToken) {
     url.searchParams.set('pageToken', options.pageToken);
   }

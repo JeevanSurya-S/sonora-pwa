@@ -1,7 +1,11 @@
 import type { AppConfig } from '../config.js';
-import type { PlaylistResponse, SearchResponse, Track } from '../../src/shared/types.js';
+import type { PlaylistResponse, SearchRecency, SearchResponse, Track } from '../../src/shared/types.js';
 import { buildYouTubeThumbnail, isValidPlaylistId, isValidVideoId } from '../../src/shared/youtubeUrl.js';
-import { parseYtDlpUploadDate } from '../../src/shared/format.js';
+import {
+  parseDurationText,
+  parseRelativePublishedTime,
+  parseYtDlpUploadDate,
+} from '../../src/shared/format.js';
 import { AppError, classifyYtDlpError } from '../utils/errors.js';
 import type { ProcessRunner } from './processRunner.js';
 import type { CookiesService } from './cookiesService.js';
@@ -12,6 +16,7 @@ export { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 export interface SearchOptions {
   limit?: number;
   pageToken?: string;
+  recency?: SearchRecency;
   signal?: AbortSignal;
 }
 
@@ -20,6 +25,16 @@ export interface SearchService {
   resolveVideo(videoId: string, signal?: AbortSignal): Promise<Track>;
   resolvePlaylist(playlistId: string, signal?: AbortSignal): Promise<PlaylistResponse>;
 }
+
+const USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const SEARCH_HTML_TIMEOUT_MS = 8000;
+
+export const RECENCY_SP_MAP: Record<Exclude<SearchRecency, 'all'>, string> = {
+  today: 'EgIIAg%3D%3D',
+  week: 'EgIIAw%3D%3D',
+  month: 'EgIIBA%3D%3D',
+};
 
 interface YtDlpEntry {
   id?: string;
@@ -35,23 +50,59 @@ interface YtDlpEntry {
   timestamp?: number | null;
 }
 
-function pickYtDlpThumbnail(videoId: string, entry: YtDlpEntry): string {
-  if (entry.thumbnails && entry.thumbnails.length > 0) {
-    const sorted = [...entry.thumbnails]
-      .filter((t): t is { url: string; width?: number; height?: number } => Boolean(t.url))
+interface YtTextContainer {
+  simpleText?: string;
+  runs?: Array<{ text?: string }>;
+}
+
+interface YtVideoRenderer {
+  videoId?: string;
+  title?: YtTextContainer;
+  ownerText?: YtTextContainer;
+  longBylineText?: YtTextContainer;
+  shortBylineText?: YtTextContainer;
+  lengthText?: YtTextContainer;
+  publishedTimeText?: YtTextContainer;
+  thumbnail?: { thumbnails?: Array<{ url?: string; width?: number; height?: number }> };
+  badges?: Array<{ metadataBadgeRenderer?: { style?: string; label?: string } }>;
+  thumbnailOverlays?: Array<{
+    thumbnailOverlayTimeStatusRenderer?: { style?: string; text?: YtTextContainer };
+  }>;
+}
+
+function readYtText(container: YtTextContainer | undefined): string {
+  if (!container) return '';
+  if (typeof container.simpleText === 'string') return container.simpleText.trim();
+  if (Array.isArray(container.runs)) {
+    return container.runs
+      .map((r) => (typeof r?.text === 'string' ? r.text : ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+function pickThumbnailUrl(
+  videoId: string,
+  thumbnails?: Array<{ url?: string; width?: number; height?: number }>,
+  single?: string | null,
+): string {
+  if (thumbnails && thumbnails.length > 0) {
+    const sorted = [...thumbnails]
+      .filter((t): t is { url: string; width?: number; height?: number } => Boolean(t?.url))
       .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
     const best = sorted.find((t) => (t.width ?? 0) <= 1280) ?? sorted[0];
     if (best?.url) {
       return best.url.startsWith('//') ? `https:${best.url}` : best.url;
     }
   }
-  if (entry.thumbnail) {
-    return entry.thumbnail.startsWith('//') ? `https:${entry.thumbnail}` : entry.thumbnail;
+  if (single) {
+    return single.startsWith('//') ? `https:${single}` : single;
   }
   return buildYouTubeThumbnail(videoId, 'hq');
 }
 
-function normalizeYtDlpEntry(entry: YtDlpEntry): Track | null {
+function normalizeYtDlpEntry(entry: YtDlpEntry, nowMs = Date.now()): Track | null {
   const id = typeof entry.id === 'string' ? entry.id.trim() : '';
   if (!isValidVideoId(id)) return null;
 
@@ -62,7 +113,15 @@ function normalizeYtDlpEntry(entry: YtDlpEntry): Track | null {
     publishedAt = new Date(entry.timestamp * 1000).toISOString();
   }
 
-  return {
+  let ageSeconds: number | null | undefined;
+  if (publishedAt) {
+    const ts = Date.parse(publishedAt);
+    if (!Number.isNaN(ts)) {
+      ageSeconds = Math.max(0, Math.floor((nowMs - ts) / 1000));
+    }
+  }
+
+  const track: Track = {
     videoId: id,
     title: (entry.title ?? 'Untitled audio').trim(),
     channel: (entry.channel ?? entry.uploader ?? entry.uploader_id ?? 'Unknown channel').trim(),
@@ -70,9 +129,206 @@ function normalizeYtDlpEntry(entry: YtDlpEntry): Track | null {
       typeof entry.duration === 'number' && Number.isFinite(entry.duration) && entry.duration > 0
         ? Math.floor(entry.duration)
         : 0,
-    thumbnail: pickYtDlpThumbnail(id, entry),
+    thumbnail: pickThumbnailUrl(id, entry.thumbnails, entry.thumbnail),
     publishedAt,
   };
+  if (ageSeconds !== undefined) {
+    track.ageSeconds = ageSeconds;
+  }
+  return track;
+}
+
+/**
+ * Extracts and parses the balanced JSON object assigned to ytInitialData in YouTube search HTML.
+ */
+export function extractYtInitialData(html: string): unknown | null {
+  const m = html.match(
+    /var\s+ytInitialData\s*=\s*\{|window\["ytInitialData"\]\s*=\s*\{|ytInitialData\s*=\s*\{/,
+  );
+  const startBrace = m && typeof m.index === 'number' ? m.index + m[0].length - 1 : -1;
+
+  if (startBrace < 0) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = startBrace; i < html.length; i += 1) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        const jsonSlice = html.slice(startBrace, i + 1);
+        try {
+          return JSON.parse(jsonSlice) as unknown;
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function collectVideoRenderers(node: unknown, out: YtVideoRenderer[], seen: Set<string>): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectVideoRenderers(item, out, seen);
+    return;
+  }
+  const obj = node as Record<string, unknown>;
+  if (obj.videoRenderer && typeof obj.videoRenderer === 'object') {
+    const vr = obj.videoRenderer as YtVideoRenderer;
+    const id = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      out.push(vr);
+    }
+    return;
+  }
+  for (const val of Object.values(obj)) {
+    collectVideoRenderers(val, out, seen);
+  }
+}
+
+export function sortTracksNewestFirst(tracks: Track[]): Track[] {
+  return tracks
+    .map((track, idx) => ({ track, idx }))
+    .sort((a, b) => {
+      const aAge =
+        typeof a.track.ageSeconds === 'number' && Number.isFinite(a.track.ageSeconds)
+          ? a.track.ageSeconds
+          : null;
+      const bAge =
+        typeof b.track.ageSeconds === 'number' && Number.isFinite(b.track.ageSeconds)
+          ? b.track.ageSeconds
+          : null;
+
+      if (aAge !== null && bAge !== null) {
+        if (aAge !== bAge) return aAge - bAge;
+        return a.idx - b.idx;
+      }
+      if (aAge !== null) return -1;
+      if (bAge !== null) return 1;
+
+      const aTs = a.track.publishedAt ? Date.parse(a.track.publishedAt) : Number.NaN;
+      const bTs = b.track.publishedAt ? Date.parse(b.track.publishedAt) : Number.NaN;
+      const aValid = Number.isFinite(aTs);
+      const bValid = Number.isFinite(bTs);
+      if (aValid && bValid) {
+        if (aTs !== bTs) return bTs - aTs;
+        return a.idx - b.idx;
+      }
+      if (aValid) return -1;
+      if (bValid) return 1;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.track);
+}
+
+/**
+ * Parses YouTube search results HTML (`ytInitialData` `videoRenderer` items)
+ * into normalized Tracks with ISO `publishedAt` and `ageSeconds`, sorted newest-first.
+ */
+export function parseYouTubeSearchHtml(html: string, nowMs = Date.now()): Track[] {
+  const data = extractYtInitialData(html);
+  if (!data || typeof data !== 'object') return [];
+
+  const renderers: YtVideoRenderer[] = [];
+  const seen = new Set<string>();
+
+  const sections = (
+    data as {
+      contents?: {
+        twoColumnSearchResultsRenderer?: {
+          primaryContents?: {
+            sectionListRenderer?: {
+              contents?: Array<{ itemSectionRenderer?: { contents?: unknown[] } }>;
+            };
+          };
+        };
+      };
+    }
+  ).contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
+
+  if (Array.isArray(sections)) {
+    for (const section of sections) {
+      const items = section?.itemSectionRenderer?.contents;
+      if (!Array.isArray(items)) continue;
+      for (const item of items) {
+        if (item && typeof item === 'object' && 'videoRenderer' in item) {
+          const vr = (item as { videoRenderer?: YtVideoRenderer }).videoRenderer;
+          const id = typeof vr?.videoId === 'string' ? vr.videoId.trim() : '';
+          if (vr && id && !seen.has(id)) {
+            seen.add(id);
+            renderers.push(vr);
+          }
+        }
+      }
+    }
+  }
+
+  if (renderers.length === 0) {
+    collectVideoRenderers(data, renderers, seen);
+  }
+
+  const tracks: Track[] = [];
+  for (const vr of renderers) {
+    const videoId = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
+    if (!isValidVideoId(videoId)) continue;
+
+    const title = readYtText(vr.title) || 'Untitled audio';
+    const channel =
+      readYtText(vr.ownerText) ||
+      readYtText(vr.longBylineText) ||
+      readYtText(vr.shortBylineText) ||
+      'Unknown channel';
+
+    const isLiveNow =
+      Boolean(
+        vr.badges?.some((b) => {
+          const style = b?.metadataBadgeRenderer?.style ?? '';
+          const label = b?.metadataBadgeRenderer?.label ?? '';
+          return style === 'BADGE_STYLE_TYPE_LIVE_NOW' || /^live$/i.test(label.trim());
+        }),
+      ) ||
+      Boolean(
+        vr.thumbnailOverlays?.some(
+          (o) => o?.thumbnailOverlayTimeStatusRenderer?.style?.toUpperCase() === 'LIVE',
+        ),
+      );
+
+    const duration = isLiveNow ? 0 : parseDurationText(readYtText(vr.lengthText));
+    const publishedText = readYtText(vr.publishedTimeText);
+    const parsedTime = isLiveNow ? null : parseRelativePublishedTime(publishedText, nowMs);
+
+    tracks.push({
+      videoId,
+      title,
+      channel,
+      duration,
+      thumbnail: pickThumbnailUrl(videoId, vr.thumbnail?.thumbnails),
+      publishedAt: parsedTime?.publishedAt ?? null,
+      ageSeconds: parsedTime?.ageSeconds ?? null,
+    });
+  }
+
+  return sortTracksNewestFirst(tracks);
 }
 
 function parseNdjson(stdout: string): YtDlpEntry[] {
@@ -96,11 +352,50 @@ function decodeOffsetToken(pageToken: string | undefined): number {
   return Math.max(0, Number.parseInt(match[1], 10));
 }
 
+export function buildYouTubeSearchUrl(query: string, recency: SearchRecency = 'all'): string {
+  const encoded = encodeURIComponent(query);
+  const sp = recency === 'all' ? '' : RECENCY_SP_MAP[recency];
+  return `https://www.youtube.com/results?search_query=${encoded}${sp ? `&sp=${sp}` : ''}`;
+}
+
 export function createSearchService(
   config: AppConfig,
   runner: ProcessRunner,
   cookiesService?: CookiesService,
+  fetchFn: typeof fetch = fetch,
 ): SearchService {
+  async function searchViaHtml(
+    safeQuery: string,
+    recency: SearchRecency,
+    signal?: AbortSignal,
+  ): Promise<Track[]> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SEARCH_HTML_TIMEOUT_MS);
+    timer.unref();
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+
+    try {
+      const url = buildYouTubeSearchUrl(safeQuery, recency);
+      const res = await fetchFn(url, {
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept-Language': 'en-US,en;q=0.9',
+          Accept: 'text/html,application/xhtml+xml',
+          Cookie: 'CONSENT=YES+',
+        },
+        redirect: 'follow',
+        signal: combined,
+      });
+      if (!res.ok) return [];
+      const html = await res.text();
+      return parseYouTubeSearchHtml(html);
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
     async searchVideos(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
       const trimmed = query.trim();
@@ -110,9 +405,32 @@ export function createSearchService(
 
       const limit = Math.max(1, Math.min(50, options.limit ?? 15));
       const offset = decodeOffsetToken(options.pageToken);
-      const fetchCount = Math.min(offset + limit + 1, 150);
+      const recency: SearchRecency = options.recency ?? 'all';
       const safeQuery = trimmed.replace(/[\r\n]+/g, ' ').trim();
 
+      // Primary path: direct YouTube HTML search (preserves publishedTimeText so we can sort newest-first)
+      const htmlTracks = await searchViaHtml(safeQuery, recency, options.signal);
+      if (htmlTracks.length > 0) {
+        const pageItems = htmlTracks.slice(offset, offset + limit);
+        const hasMore = htmlTracks.length > offset + limit;
+        const nextPageToken = hasMore ? `offset:${offset + limit}` : null;
+        return {
+          query: safeQuery,
+          source: 'youtube-html',
+          recency,
+          items: pageItems,
+          nextPageToken,
+          hasMore,
+          limit,
+        };
+      }
+
+      if (options.signal?.aborted) {
+        throw new Error('Command aborted before start');
+      }
+
+      // Fallback path: yt-dlp --flat-playlist
+      const fetchCount = Math.min(offset + limit + 1, 150);
       const args = [
         ...buildYtDlpBaseArgs(config, cookiesService),
         '--dump-json',
@@ -139,13 +457,15 @@ export function createSearchService(
         if (track) normalized.push(track);
       }
 
-      const pageItems = normalized.slice(offset, offset + limit);
-      const hasMore = normalized.length > offset + limit && offset + limit < 150;
+      const sorted = sortTracksNewestFirst(normalized);
+      const pageItems = sorted.slice(offset, offset + limit);
+      const hasMore = sorted.length > offset + limit && offset + limit < 150;
       const nextPageToken = hasMore ? `offset:${offset + limit}` : null;
 
       return {
         query: safeQuery,
         source: 'yt-dlp',
+        recency,
         items: pageItems,
         nextPageToken,
         hasMore,

@@ -18,9 +18,10 @@ services:
       - YTDLP_PATH=/usr/local/bin/yt-dlp
       - FFMPEG_PATH=/usr/bin/ffmpeg
       - YTDLP_JS_RUNTIME=node
-      - YTDLP_PLAYER_CLIENTS=${YTDLP_PLAYER_CLIENTS:-tv_embedded,web_safari,ios,mweb}
+      - YTDLP_PLAYER_CLIENTS=${YTDLP_PLAYER_CLIENTS:-}
       - YTDLP_PROXY=${YTDLP_PROXY:-}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
+      - YTDLP_COOKIES_B64=${YTDLP_COOKIES_B64:-}
       - STREAM_CACHE_TTL_MS=${STREAM_CACHE_TTL_MS:-600000}
       - MAX_PLAYLIST_ITEMS=${MAX_PLAYLIST_ITEMS:-50}
       - SPONSORBLOCK_API_URL=${SPONSORBLOCK_API_URL:-https://sponsor.ajay.app}

@@ -37,7 +37,9 @@ export function extractChannelMetaFromHtml(html: string): {
   handle: string | null;
 } {
   let channelId: string | null = null;
-  const rssMatch = html.match(/feeds\/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{22})/);
+  const rssMatch =
+    html.match(/feeds\/videos\.xml\?channel_id=(UC[A-Za-z0-9_-]{22})/) ??
+    html.match(/"rssUrl"\s*:\s*"[^"]*channel_id=(UC[A-Za-z0-9_-]{22})"/);
   if (rssMatch?.[1]) channelId = rssMatch[1];
 
   if (!channelId) {
@@ -52,14 +54,18 @@ export function extractChannelMetaFromHtml(html: string): {
   const titleMatch =
     html.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i) ??
     html.match(/<meta\s+name="title"\s+content="([^"]+)"/i) ??
+    html.match(/"channelMetadataRenderer"\s*:\s*\{\s*"title"\s*:\s*"([^"]+)"/) ??
     html.match(/<title>([^<]+)<\/title>/i);
   let title = titleMatch?.[1] ? decodeHtmlEntities(titleMatch[1]).replace(/\s*-\s*YouTube\s*$/i, '').trim() : null;
-  if (title === '') title = null;
+  if (!title || /before you continue to youtube/i.test(title)) title = null;
 
   const avatarMatch =
     html.match(/<meta\s+property="og:image"\s+content="([^"]+)"/i) ??
-    html.match(/<link\s+rel="image_src"\s+href="([^"]+)"/i);
-  const avatar = avatarMatch?.[1] ? decodeHtmlEntities(avatarMatch[1]).trim() : null;
+    html.match(/<link\s+rel="image_src"\s+href="([^"]+)"/i) ??
+    html.match(/"avatar"\s*:\s*\{\s*"thumbnails"\s*:\s*\[\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"/);
+  const avatar = avatarMatch?.[1]
+    ? decodeHtmlEntities(avatarMatch[1].replace(/\\u0026/g, '&')).trim()
+    : null;
 
   const handleMatch =
     html.match(/"canonicalBaseUrl"\s*:\s*"\/(@[A-Za-z0-9._-]{3,40})"/) ??
@@ -167,6 +173,7 @@ export function createChannelService(
           'User-Agent': USER_AGENT,
           'Accept-Language': 'en-US,en;q=0.9',
           Accept: 'text/html,application/xhtml+xml',
+          Cookie: 'CONSENT=YES+',
         },
         redirect: 'follow',
         signal: combined,

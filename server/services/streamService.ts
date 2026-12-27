@@ -152,33 +152,84 @@ export function createStreamService(
       }
 
       const job = (async (): Promise<ResolvedStream> => {
-        const args = [
-          ...buildYtDlpBaseArgs(config, cookiesService),
-          '--no-playlist',
-          '--dump-single-json',
-          '--no-warnings',
-          '--skip-download',
-          '-f',
-          'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio',
-          '--',
-          `https://www.youtube.com/watch?v=${videoId}`,
-        ];
+        const formatSelector = 'bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio';
+        const videoUrl = `https://www.youtube.com/watch?v=${videoId}`;
 
-        const result = await runner.run(config.ytdlpPath, args, {
-          timeoutMs: config.processTimeoutMs,
-          signal: options.signal,
-        });
+        const runAttempt = async (label: string, playerClients?: string) => {
+          const args = [
+            ...buildYtDlpBaseArgs(config, cookiesService, playerClients ? { playerClients } : undefined),
+            '--no-playlist',
+            '--dump-single-json',
+            '--no-warnings',
+            '--skip-download',
+            '-f',
+            formatSelector,
+            '--',
+            videoUrl,
+          ];
+          const result = await runner.run(config.ytdlpPath, args, {
+            timeoutMs: config.processTimeoutMs,
+            signal: options.signal,
+          });
+          if (result.exitCode !== 0) {
+            const stderrSnippet = result.stderr.trim().slice(0, 2000) || '(empty stderr)';
+            console.error(
+              `[sonora:stream] yt-dlp failed for ${videoId} (attempt=${label}, exit=${result.exitCode}): ${stderrSnippet}`,
+            );
+          }
+          return result;
+        };
+
+        const canUseFallback = !config.ytdlpPlayerClients || config.ytdlpPlayerClients.toLowerCase() === 'default';
+        let result = await runAttempt(canUseFallback ? 'default' : config.ytdlpPlayerClients);
+        let parsedInfo: YtDlpStreamInfo | null = null;
+
+        if (result.exitCode === 0) {
+          try {
+            parsedInfo = JSON.parse(result.stdout) as YtDlpStreamInfo;
+          } catch {
+            console.error(
+              `[sonora:stream] yt-dlp returned invalid JSON for ${videoId} (attempt=primary): ${result.stdout.slice(0, 400)}`,
+            );
+          }
+        }
+
+        if ((!parsedInfo || result.exitCode !== 0) && canUseFallback && !options.signal?.aborted) {
+          const primaryErr =
+            result.exitCode !== 0
+              ? classifyYtDlpError(result.stderr, 'Failed to resolve YouTube audio stream.')
+              : new AppError(502, 'EXTRACTOR_ERROR', 'yt-dlp returned invalid JSON metadata.', true);
+
+          if (primaryErr.code === 'EXTRACTOR_ERROR' || primaryErr.code === 'RATE_LIMITED') {
+            const fallbackClients = 'mweb,tv,web_safari';
+            const fbResult = await runAttempt(`fallback:${fallbackClients}`, fallbackClients);
+            if (fbResult.exitCode === 0) {
+              try {
+                parsedInfo = JSON.parse(fbResult.stdout) as YtDlpStreamInfo;
+                result = fbResult;
+              } catch {
+                console.error(
+                  `[sonora:stream] yt-dlp returned invalid JSON for ${videoId} (attempt=fallback): ${fbResult.stdout.slice(0, 400)}`,
+                );
+              }
+            } else {
+              const fbErr = classifyYtDlpError(fbResult.stderr, 'Failed to resolve YouTube audio stream.');
+              throw fbErr.code === 'RATE_LIMITED' ? fbErr : primaryErr.code === 'RATE_LIMITED' ? primaryErr : fbErr;
+            }
+          } else {
+            throw primaryErr;
+          }
+        }
 
         if (result.exitCode !== 0) {
           throw classifyYtDlpError(result.stderr, 'Failed to resolve YouTube audio stream.');
         }
 
-        let info: YtDlpStreamInfo;
-        try {
-          info = JSON.parse(result.stdout) as YtDlpStreamInfo;
-        } catch {
+        if (!parsedInfo) {
           throw new AppError(502, 'EXTRACTOR_ERROR', 'yt-dlp returned invalid JSON metadata.', true);
         }
+
+        const info: YtDlpStreamInfo = parsedInfo;
 
         if (info.has_drm || info.drm) {
           throw new AppError(

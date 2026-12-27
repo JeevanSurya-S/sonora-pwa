@@ -1,6 +1,6 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import type { AppConfig } from '../config.js';
-import type { HealthResponse } from '../../src/shared/types.js';
+import type { HealthResponse, SearchRecency } from '../../src/shared/types.js';
 import { isValidPlaylistId, isValidVideoId, parseYouTubeInput } from '../../src/shared/youtubeUrl.js';
 import { AppError } from '../utils/errors.js';
 import type { ProcessRunner } from '../services/processRunner.js';
@@ -47,6 +47,11 @@ function parseExcludeShorts(raw: unknown): boolean | undefined {
   if (raw === true || raw === '1' || raw === 'true') return true;
   if (raw === false || raw === '0' || raw === 'false') return false;
   return undefined;
+}
+
+function parseSearchRecency(raw: unknown): SearchRecency {
+  if (raw === 'today' || raw === 'week' || raw === 'month') return raw;
+  return 'all';
 }
 
 async function probeVersion(runner: ProcessRunner, binary: string, args: string[]): Promise<string | null> {
@@ -119,14 +124,21 @@ export function createApiRouter(deps: ApiDeps): Router {
       }
 
       const controller = new AbortController();
-      req.once('close', () => {
+      const onClose = () => {
         if (!res.writableEnded) controller.abort();
-      });
+      };
+      res.once('close', onClose);
 
-      const channel = await channelService.addChannel(input, controller.signal);
-      // Kick off a non-blocking feed refresh so new channel items populate right away
-      void feedService.refreshFeed({ maxAgeHours: config.feedMaxAgeHours });
-      res.status(201).json({ channel, channels: channelService.listChannels() });
+      try {
+        const channel = await channelService.addChannel(input, controller.signal);
+        // Kick off an immediate non-blocking feed fetch for the newly added channel
+        void feedService
+          .refreshChannel(channel, { maxAgeHours: config.feedMaxAgeHours })
+          .catch(() => {});
+        res.status(201).json({ channel, channels: channelService.listChannels() });
+      } finally {
+        res.removeListener('close', onClose);
+      }
     } catch (err) {
       next(err);
     }
@@ -183,17 +195,22 @@ export function createApiRouter(deps: ApiDeps): Router {
       const excludeShorts = parseExcludeShorts(body.excludeShorts ?? req.query.excludeShorts);
 
       const controller = new AbortController();
-      req.once('close', () => {
+      const onClose = () => {
         if (!res.writableEnded) controller.abort();
-      });
+      };
+      res.once('close', onClose);
 
-      const feed = await feedService.refreshFeed({
-        maxAgeHours,
-        excludeShorts,
-        signal: controller.signal,
-      });
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(feed);
+      try {
+        const feed = await feedService.refreshFeed({
+          maxAgeHours,
+          excludeShorts,
+          signal: controller.signal,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(feed);
+      } finally {
+        res.removeListener('close', onClose);
+      }
     } catch (err) {
       next(err);
     }
@@ -223,7 +240,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json(status);
   });
 
-  // Search, Resolve & Playlist (zero API key — yt-dlp only)
+  // Search, Resolve & Playlist (zero API key — YouTube HTML + yt-dlp fallback)
   router.get('/search', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
@@ -234,20 +251,27 @@ export function createApiRouter(deps: ApiDeps): Router {
       const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 15;
       const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(50, rawLimit)) : 15;
       const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken.trim() : undefined;
+      const recency = parseSearchRecency(req.query.recency);
 
       const controller = new AbortController();
-      req.once('close', () => {
+      const onClose = () => {
         if (!res.writableEnded) controller.abort();
-      });
+      };
+      res.once('close', onClose);
 
-      const result = await searchService.searchVideos(q, {
-        limit,
-        pageToken,
-        signal: controller.signal,
-      });
+      try {
+        const result = await searchService.searchVideos(q, {
+          limit,
+          pageToken,
+          recency,
+          signal: controller.signal,
+        });
 
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(result);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(result);
+      } finally {
+        res.removeListener('close', onClose);
+      }
     } catch (err) {
       next(err);
     }

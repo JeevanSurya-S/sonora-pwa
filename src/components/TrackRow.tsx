@@ -55,7 +55,7 @@ export function TrackRow({
           <p className="track-title">{track.title}</p>
           <span className="track-meta">
             {track.channel}
-            {published ? ` · ${published}` : ''}
+            {published ? <span className="track-age tabular"> · {published}</span> : null}
           </span>
         </div>
       </button>
