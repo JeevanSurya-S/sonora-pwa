@@ -1,11 +1,8 @@
 import type {
   ApiErrorBody,
   ChannelSubscription,
+  EpisodesResponse,
   FeedResponse,
-  PlaylistResponse,
-  SearchRecency,
-  SearchResponse,
-  Track,
 } from '../shared/types.ts';
 
 export class ClientApiError extends Error {
@@ -38,6 +35,23 @@ async function parseError(res: Response): Promise<ClientApiError> {
   });
 }
 
+export async function fetchEpisodes(
+  collectionIds: string[],
+  options: { maxAgeHours?: number; limit?: number; signal?: AbortSignal } = {},
+): Promise<EpisodesResponse> {
+  const url = new URL('/api/episodes', window.location.origin);
+  url.searchParams.set('ids', collectionIds.join(','));
+  if (options.maxAgeHours !== undefined) {
+    url.searchParams.set('maxAgeHours', String(options.maxAgeHours));
+  }
+  if (options.limit !== undefined) {
+    url.searchParams.set('limit', String(options.limit));
+  }
+  const res = await fetch(url.toString(), { signal: options.signal });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as EpisodesResponse;
+}
+
 export async function resolveChannel(input: string): Promise<ChannelSubscription> {
   const res = await fetch('/api/channels/resolve', {
     method: 'POST',
@@ -60,39 +74,4 @@ export async function fetchFeed(
   const res = await fetch(url.toString());
   if (!res.ok) throw await parseError(res);
   return (await res.json()) as FeedResponse;
-}
-
-export async function searchTracks(
-  query: string,
-  options: { limit?: number; pageToken?: string; recency?: SearchRecency; signal?: AbortSignal } = {},
-): Promise<SearchResponse> {
-  const url = new URL('/api/search', window.location.origin);
-  url.searchParams.set('q', query);
-  url.searchParams.set('limit', String(options.limit ?? 15));
-  if (options.recency && options.recency !== 'all') {
-    url.searchParams.set('recency', options.recency);
-  }
-  if (options.pageToken) {
-    url.searchParams.set('pageToken', options.pageToken);
-  }
-  const res = await fetch(url.toString(), { signal: options.signal });
-  if (!res.ok) throw await parseError(res);
-  return (await res.json()) as SearchResponse;
-}
-
-export async function resolveVideoById(videoId: string, signal?: AbortSignal): Promise<Track> {
-  const url = new URL('/api/resolve', window.location.origin);
-  url.searchParams.set('videoId', videoId);
-  const res = await fetch(url.toString(), { signal });
-  if (!res.ok) throw await parseError(res);
-  const json = (await res.json()) as { kind: 'video'; track: Track };
-  return json.track;
-}
-
-export async function fetchPlaylist(playlistId: string, signal?: AbortSignal): Promise<PlaylistResponse> {
-  const url = new URL('/api/playlist', window.location.origin);
-  url.searchParams.set('list', playlistId);
-  const res = await fetch(url.toString(), { signal });
-  if (!res.ok) throw await parseError(res);
-  return (await res.json()) as PlaylistResponse;
 }

@@ -7,6 +7,7 @@ import type { ProcessRunner } from '../services/processRunner.js';
 import type { SearchService } from '../services/searchService.js';
 import type { ChannelService } from '../services/channelService.js';
 import type { FeedService } from '../services/feedService.js';
+import type { PodcastService } from '../services/podcastService.js';
 import type { CookiesService } from '../services/cookiesService.js';
 
 export interface ApiDeps {
@@ -15,6 +16,7 @@ export interface ApiDeps {
   searchService: SearchService;
   channelService: ChannelService;
   feedService: FeedService;
+  podcastService: PodcastService;
   cookiesService: CookiesService;
 }
 
@@ -57,6 +59,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     searchService,
     channelService,
     feedService,
+    podcastService,
     cookiesService,
   } = deps;
 
@@ -83,6 +86,40 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
   });
 
+  // Read-only podcast episodes lookup by iTunes collectionId (never accepts raw URLs)
+  router.get('/episodes', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (req.query.url !== undefined || req.query.feedUrl !== undefined) {
+        throw new AppError(400, 'INVALID_QUERY', 'Raw URLs are not accepted; pass iTunes collectionIds via "ids".', false);
+      }
+
+      const rawIds = typeof req.query.ids === 'string' ? req.query.ids.split(',') : [];
+      const maxAgeHours = parseMaxAgeHours(req.query.maxAgeHours, config.feedMaxAgeHours);
+      const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : NaN;
+      const limitPerShow = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(50, rawLimit) : null;
+
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      res.once('close', onClose);
+
+      try {
+        const result = await podcastService.getEpisodes(rawIds, {
+          maxAgeHours,
+          limitPerShow,
+          signal: controller.signal,
+        });
+        res.setHeader('Cache-Control', 'public, max-age=60');
+        res.json(result);
+      } finally {
+        res.removeListener('close', onClose);
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // The server keeps no subscriptions and takes no writes: the list lives on the phone.
   router.post('/channels/resolve', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -93,10 +130,15 @@ export function createApiRouter(deps: ApiDeps): Router {
       }
 
       const controller = new AbortController();
-      res.once('close', () => {
+      const onClose = () => {
         if (!res.writableEnded) controller.abort();
-      });
-      res.json({ channel: await channelService.resolveChannel(input, controller.signal) });
+      };
+      res.once('close', onClose);
+      try {
+        res.json({ channel: await channelService.resolveChannel(input, controller.signal) });
+      } finally {
+        res.removeListener('close', onClose);
+      }
     } catch (err) {
       next(err);
     }

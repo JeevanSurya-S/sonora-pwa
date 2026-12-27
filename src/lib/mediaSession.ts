@@ -1,5 +1,4 @@
-import type { Track } from '../shared/types.ts';
-import { buildYouTubeThumbnail } from '../shared/youtubeUrl.ts';
+import type { PodcastEpisode } from '../shared/types.ts';
 
 export interface MediaSessionCallbacks {
   onPlay: () => void;
@@ -11,7 +10,8 @@ export interface MediaSessionCallbacks {
   onNextTrack: () => void;
 }
 
-export const DEFAULT_SKIP_SECONDS = 15;
+export const DEFAULT_SEEK_BACK_SECONDS = 15;
+export const DEFAULT_SEEK_FORWARD_SECONDS = 30;
 
 export function getMediaSession(): MediaSession | null {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
@@ -45,7 +45,7 @@ export function registerMediaSessionHandlers(callbacks: MediaSessionCallbacks): 
         const offset =
           typeof details.seekOffset === 'number' && details.seekOffset > 0
             ? details.seekOffset
-            : DEFAULT_SKIP_SECONDS;
+            : DEFAULT_SEEK_BACK_SECONDS;
         callbacks.onSeekBackward(offset);
       },
     ],
@@ -55,7 +55,7 @@ export function registerMediaSessionHandlers(callbacks: MediaSessionCallbacks): 
         const offset =
           typeof details.seekOffset === 'number' && details.seekOffset > 0
             ? details.seekOffset
-            : DEFAULT_SKIP_SECONDS;
+            : DEFAULT_SEEK_FORWARD_SECONDS;
         callbacks.onSeekForward(offset);
       },
     ],
@@ -82,11 +82,11 @@ export function registerMediaSessionHandlers(callbacks: MediaSessionCallbacks): 
   };
 }
 
-export function updateMediaMetadata(track: Track | null): void {
+export function updateMediaMetadata(episode: PodcastEpisode | null): void {
   const session = getMediaSession();
   if (!session) return;
 
-  if (!track) {
+  if (!episode) {
     session.metadata = null;
     session.playbackState = 'none';
     return;
@@ -94,18 +94,16 @@ export function updateMediaMetadata(track: Track | null): void {
 
   if (typeof MediaMetadata === 'undefined') return;
 
-  const hq = track.thumbnail || buildYouTubeThumbnail(track.videoId, 'hq');
-  const max = buildYouTubeThumbnail(track.videoId, 'maxres');
-  const artwork: MediaImage[] = [
-    { src: hq, sizes: '480x360', type: 'image/jpeg' },
-    { src: max, sizes: '1280x720', type: 'image/jpeg' },
-    { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-  ];
+  const artwork: MediaImage[] = [];
+  if (episode.artwork && /^https:\/\//i.test(episode.artwork)) {
+    artwork.push({ src: episode.artwork, sizes: '600x600' });
+  }
+  artwork.push({ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' });
 
   session.metadata = new MediaMetadata({
-    title: track.title,
-    artist: track.channel,
-    album: 'Sonora',
+    title: episode.title,
+    artist: episode.publisher || episode.showTitle,
+    album: episode.showTitle || 'Sonora',
     artwork,
   });
 }
@@ -145,6 +143,6 @@ export function updatePositionState(params: {
       position,
     });
   } catch {
-    // iOS Safari may reject transient out-of-range states during track transitions
+    // iOS Safari may reject transient out-of-range states during transitions
   }
 }

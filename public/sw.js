@@ -1,6 +1,7 @@
 /* Sonora Service Worker — App Shell Cache Only
- * CRITICAL: Explicitly bypasses /api/stream/*, all /api/* routes, and any HTTP Range request
- * so iOS Safari AVFoundation Range 206 streaming and lock-screen seeks never deadlock.
+ * CRITICAL: Explicitly bypasses all audio requests, cross-origin URLs (RSS/audio CDNs),
+ * all /api/* routes, and any HTTP Range request so iOS Safari AVFoundation Range 206
+ * streaming and lock-screen seeks never deadlock.
  */
 const CACHE_NAME = 'sonora-shell-v2';
 const APP_SHELL = [
@@ -14,19 +15,25 @@ const APP_SHELL = [
   '/icons/favicon.svg',
 ];
 
+const AUDIO_EXT_RE = /\.(mp3|m4a|m4b|aac|ogg|oga|opus|wav|flac|mp4)(?:[?#]|$)/i;
+
 function shouldBypassRequest(request, url) {
   if (!request || request.method !== 'GET') {
     return true;
   }
-  // Never intercept cross-origin requests (e.g., YouTube thumbnails, CDN audio)
+  // Never intercept cross-origin requests (podcast audio CDNs, iTunes API, artwork)
   if (url.origin !== self.location.origin) {
     return true;
   }
-  // Explicit exclusion for audio streams and all backend API endpoints
-  if (url.pathname.startsWith('/api/stream')) {
+  // Explicit exclusion for audio destinations & audio file extensions
+  if (request.destination === 'audio' || request.destination === 'video') {
     return true;
   }
-  if (url.pathname.startsWith('/api/')) {
+  if (AUDIO_EXT_RE.test(url.pathname)) {
+    return true;
+  }
+  // Explicit exclusion for audio streams and all backend API endpoints
+  if (url.pathname.startsWith('/api/stream') || url.pathname.startsWith('/api/')) {
     return true;
   }
   // Never intercept HTTP Range requests (iOS Safari media probe & scrubbing)

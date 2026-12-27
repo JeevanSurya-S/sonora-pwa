@@ -1,6 +1,8 @@
 import { X } from 'lucide-react';
 import type { FeedSettings, FeedWindowOption, ThemePreference } from '../shared/types.ts';
 
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+
 const FEED_WINDOWS: Array<{ value: FeedWindowOption; label: string }> = [
   { value: 72, label: '3 days' },
   { value: 168, label: '7 days' },
@@ -10,6 +12,8 @@ const FEED_WINDOWS: Array<{ value: FeedWindowOption; label: string }> = [
 interface SettingsSheetProps {
   themePreference: ThemePreference;
   onThemeChange: (pref: ThemePreference) => void;
+  playbackRate: number;
+  onSpeedChange: (rate: number) => void;
   feedSettings: FeedSettings;
   onFeedSettingsChange: (next: FeedSettings) => void;
   onClose: () => void;
@@ -18,6 +22,8 @@ interface SettingsSheetProps {
 export function SettingsSheet({
   themePreference,
   onThemeChange,
+  playbackRate,
+  onSpeedChange,
   feedSettings,
   onFeedSettingsChange,
   onClose,
@@ -48,7 +54,6 @@ export function SettingsSheet({
           </button>
         </div>
 
-        {/* Appearance */}
         <section className="setting-group" aria-label="Appearance">
           <p className="setting-title">Appearance</p>
           <div className="segmented-tabs">
@@ -65,13 +70,28 @@ export function SettingsSheet({
           </div>
         </section>
 
-        {/* Feed Rolling Window */}
-        <section className="setting-group" aria-label="Feed window settings">
+        <section className="setting-group" aria-label="Playback speed">
+          <p className="setting-title">Playback Speed</p>
+          <div className="speed-row">
+            {SPEED_OPTIONS.map((rate) => (
+              <button
+                key={rate}
+                type="button"
+                className={`chip tabular ${playbackRate === rate ? 'active' : ''}`}
+                onClick={() => onSpeedChange(rate)}
+              >
+                {rate}×
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="setting-group" aria-label="YouTube feed settings">
           <div className="setting-row">
             <div>
-              <p className="setting-title">Feed Rolling Window</p>
+              <p className="setting-title">YouTube Upload Window</p>
               <p className="setting-desc">
-                Keep shows from the last 3 days, 7 days, or until marked heard.
+                Applies to your saved YouTube channels below the podcast feed.
               </p>
             </div>
           </div>

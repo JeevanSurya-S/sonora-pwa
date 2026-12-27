@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Sonora — Audio Player",
+  "name": "Sonora — Podcast Player",
   "short_name": "Sonora",
-  "description": "Feed of new uploads from the YouTube channels you follow. Tap an item to listen in ytify.",
+  "description": "Free podcast player for iPhone Safari with lock-screen and headphone controls, plus your YouTube channel upload feed.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

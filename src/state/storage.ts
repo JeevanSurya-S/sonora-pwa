@@ -3,8 +3,10 @@ import {
   DEFAULT_SPONSORBLOCK_SETTINGS,
   SPONSORBLOCK_CATEGORIES,
   type ChannelSubscription,
+  type EpisodeQueueItem,
   type FeedSettings,
   type FeedWindowOption,
+  type PodcastShow,
   type QueueItem,
   type RepeatMode,
   type SponsorBlockCategory,
@@ -28,6 +30,11 @@ export const STORAGE_KEYS = {
   channels: 'sonora.v1.channels',
   heardIds: 'sonora.v1.heardIds',
   feedSettings: 'sonora.v1.feedSettings',
+  shows: 'sonora.v1.shows',
+  heardEpisodes: 'sonora.v1.heardEpisodes',
+  episodePositions: 'sonora.v1.episodePositions',
+  episodeQueue: 'sonora.v1.episodeQueue',
+  episodeIndex: 'sonora.v1.episodeIndex',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -243,4 +250,97 @@ export function loadSponsorBlockSettings(): SponsorBlockSettings {
 
 export function saveSponsorBlockSettings(settings: SponsorBlockSettings): void {
   writeJson(STORAGE_KEYS.sponsorBlock, settings);
+}
+
+export function loadFollowedShows(): PodcastShow[] {
+  const items = readJson<unknown>(STORAGE_KEYS.shows, []);
+  return Array.isArray(items)
+    ? items
+        .filter(
+          (s): s is PodcastShow =>
+            Boolean(
+              s &&
+                typeof s === 'object' &&
+                typeof (s as PodcastShow).collectionId === 'string' &&
+                /^\d{1,15}$/.test((s as PodcastShow).collectionId) &&
+                typeof (s as PodcastShow).title === 'string',
+            ),
+        )
+        .slice(0, 100)
+    : [];
+}
+
+export function saveFollowedShows(shows: PodcastShow[]): void {
+  writeJson(STORAGE_KEYS.shows, shows.slice(0, 100));
+}
+
+export function loadHeardEpisodes(): string[] {
+  const items = readJson<unknown>(STORAGE_KEYS.heardEpisodes, []);
+  return Array.isArray(items)
+    ? items.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 1000)
+    : [];
+}
+
+export function saveHeardEpisodes(ids: string[]): void {
+  writeJson(STORAGE_KEYS.heardEpisodes, ids.slice(0, 1000));
+}
+
+export function loadEpisodePositions(): Record<string, number> {
+  const raw = readJson<unknown>(STORAGE_KEYS.episodePositions, {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      clean[k] = Math.floor(v);
+    }
+  }
+  return clean;
+}
+
+export function saveEpisodePosition(episodeId: string, positionSeconds: number): void {
+  const current = loadEpisodePositions();
+  if (positionSeconds <= 1) {
+    delete current[episodeId];
+  } else {
+    current[episodeId] = Math.floor(positionSeconds);
+  }
+  const keys = Object.keys(current);
+  if (keys.length > 200) {
+    for (const oldKey of keys.slice(0, keys.length - 200)) {
+      delete current[oldKey];
+    }
+  }
+  writeJson(STORAGE_KEYS.episodePositions, current);
+}
+
+export function loadEpisodeQueue(): EpisodeQueueItem[] {
+  const data = readJson<unknown>(STORAGE_KEYS.episodeQueue, []);
+  return Array.isArray(data)
+    ? data
+        .filter(
+          (item): item is EpisodeQueueItem =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as EpisodeQueueItem).id === 'string' &&
+                typeof (item as EpisodeQueueItem).queueId === 'string' &&
+                typeof (item as EpisodeQueueItem).audioUrl === 'string' &&
+                /^https:\/\//i.test((item as EpisodeQueueItem).audioUrl),
+            ),
+        )
+        .slice(0, 200)
+    : [];
+}
+
+export function saveEpisodeQueue(queue: EpisodeQueueItem[]): void {
+  writeJson(STORAGE_KEYS.episodeQueue, queue.slice(0, 200));
+}
+
+export function loadEpisodeIndex(): number {
+  const idx = readJson<number>(STORAGE_KEYS.episodeIndex, -1);
+  return typeof idx === 'number' && Number.isInteger(idx) ? idx : -1;
+}
+
+export function saveEpisodeIndex(idx: number): void {
+  writeJson(STORAGE_KEYS.episodeIndex, idx);
 }

@@ -96,6 +96,14 @@ export interface QueueItem extends Track {
   queueId: string;
 }
 
+export interface ChannelPodcastLink {
+  status: 'confirmed' | 'none';
+  collectionId?: string;
+  title?: string;
+  publisher?: string;
+  artwork?: string;
+}
+
 export interface ChannelSubscription {
   channelId: string;
   handle: string | null;
@@ -103,6 +111,49 @@ export interface ChannelSubscription {
   avatar: string;
   url: string;
   addedAt: string;
+  podcast?: ChannelPodcastLink;
+}
+
+export interface PodcastShow {
+  collectionId: string;
+  title: string;
+  publisher: string;
+  artwork: string;
+  genre?: string;
+  trackCount?: number;
+  addedAt: string;
+}
+
+export interface PodcastEpisode {
+  id: string;
+  collectionId: string;
+  showTitle: string;
+  publisher: string;
+  title: string;
+  publishedAt: string | null;
+  duration: number;
+  artwork: string;
+  audioUrl: string;
+  audioType: string;
+}
+
+export interface EpisodeQueueItem extends PodcastEpisode {
+  queueId: string;
+}
+
+export interface EpisodesError {
+  collectionId: string;
+  title: string;
+  error: string;
+}
+
+export interface EpisodesResponse {
+  episodes: PodcastEpisode[];
+  shows: Record<string, PodcastShow>;
+  fetchedAt: string;
+  maxAgeHours: number;
+  limitPerShow: number | null;
+  errors: EpisodesError[];
 }
 
 export interface FeedItem extends Track {
@@ -160,6 +211,7 @@ export interface PlaylistResponse {
 
 export type ApiErrorCode =
   | 'INVALID_ID'
+  | 'INVALID_URL'
   | 'INVALID_QUERY'
   | 'INVALID_CHANNEL'
   | 'INVALID_COOKIES'

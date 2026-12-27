@@ -7,6 +7,7 @@ import { createCookiesService, type CookiesService } from './services/cookiesSer
 import { createChannelService, type ChannelService } from './services/channelService.js';
 import { createFeedService, type FeedService } from './services/feedService.js';
 import { createSearchService, type SearchService } from './services/searchService.js';
+import { createPodcastService, type PodcastService } from './services/podcastService.js';
 import { createApiRouter } from './routes/api.js';
 import { AppError } from './utils/errors.js';
 
@@ -17,7 +18,9 @@ export interface AppOverrides {
   channelService?: ChannelService;
   feedService?: FeedService;
   searchService?: SearchService;
+  podcastService?: PodcastService;
   fetchFn?: typeof fetch;
+  lookupFn?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
 }
 
 export interface CreatedApp {
@@ -35,6 +38,9 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
   const channelService = overrides.channelService ?? createChannelService(config, runner, cookiesService, fetchFn);
   const feedService = overrides.feedService ?? createFeedService(config, runner, cookiesService, fetchFn);
   const searchService = overrides.searchService ?? createSearchService(config, runner, cookiesService, fetchFn);
+  const podcastService =
+    overrides.podcastService ??
+    createPodcastService({ fetchFn, lookupFn: overrides.lookupFn });
 
   const app = express();
   app.disable('x-powered-by');
@@ -65,6 +71,7 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
       searchService,
       channelService,
       feedService,
+      podcastService,
       cookiesService,
     }),
   );

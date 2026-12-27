@@ -13,7 +13,7 @@ function loadServiceWorkerHarness() {
   const cachesMock = {
     open: vi.fn(async () => ({ put: cachePut, addAll: cacheAddAll, match: cacheMatch })),
     match: cacheMatch,
-    keys: vi.fn(async () => []),
+    keys: vi.fn(async (): Promise<string[]> => []),
     delete: vi.fn(async () => true),
   };
 
@@ -42,7 +42,15 @@ function loadServiceWorkerHarness() {
   vm.runInContext(code, context);
 
   return {
-    dispatchFetch(url: string, init: { method?: string; mode?: string; headers?: Record<string, string> } = {}) {
+    dispatchFetch(
+      url: string,
+      init: {
+        method?: string;
+        mode?: string;
+        destination?: string;
+        headers?: Record<string, string>;
+      } = {},
+    ) {
       const headersMap = new Map(
         Object.entries(init.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]),
       );
@@ -51,6 +59,7 @@ function loadServiceWorkerHarness() {
           url,
           method: init.method ?? 'GET',
           mode: init.mode ?? 'cors',
+          destination: init.destination ?? '',
           headers: {
             has: (name: string) => headersMap.has(name.toLowerCase()),
             get: (name: string) => headersMap.get(name.toLowerCase()) ?? null,
@@ -63,14 +72,56 @@ function loadServiceWorkerHarness() {
       }
       return event;
     },
+    async dispatchInstall() {
+      const waits: Promise<unknown>[] = [];
+      const event = {
+        waitUntil: (p: Promise<unknown>) => waits.push(p),
+      };
+      for (const fn of listeners.get('install') ?? []) {
+        fn(event);
+      }
+      await Promise.all(waits);
+    },
+    async dispatchActivate(existingKeys: string[]) {
+      cachesMock.keys.mockResolvedValueOnce(existingKeys);
+      const waits: Promise<unknown>[] = [];
+      const event = {
+        waitUntil: (p: Promise<unknown>) => waits.push(p),
+      };
+      for (const fn of listeners.get('activate') ?? []) {
+        fn(event);
+      }
+      await Promise.all(waits);
+    },
     cachesMock,
     fetchMock,
   };
 }
 
-describe('Service Worker stream-route exclusion', () => {
-  it('explicitly bypasses /api/stream/*, /api/*, Range requests, and cross-origin URLs', () => {
+describe('Service Worker cache version and audio/Range exclusion', () => {
+  it('installs sonora-shell-v2 and clears older cache versions on activate', async () => {
     const sw = loadServiceWorkerHarness();
+    await sw.dispatchInstall();
+    expect(sw.cachesMock.open).toHaveBeenCalledWith('sonora-shell-v2');
+
+    await sw.dispatchActivate(['sonora-shell-v1', 'sonora-shell-v2']);
+    expect(sw.cachesMock.delete).toHaveBeenCalledWith('sonora-shell-v1');
+    expect(sw.cachesMock.delete).not.toHaveBeenCalledWith('sonora-shell-v2');
+  });
+
+  it('explicitly bypasses audio destinations, audio files, /api/*, Range requests, and cross-origin URLs', () => {
+    const sw = loadServiceWorkerHarness();
+
+    const audioDestEvent = sw.dispatchFetch('https://sonora.example/media/ep1', {
+      destination: 'audio',
+    });
+    expect(audioDestEvent.respondWith).not.toHaveBeenCalled();
+
+    const mp3Event = sw.dispatchFetch('https://sonora.example/audio/episode.mp3');
+    expect(mp3Event.respondWith).not.toHaveBeenCalled();
+
+    const episodesEvent = sw.dispatchFetch('https://sonora.example/api/episodes?ids=1434243584');
+    expect(episodesEvent.respondWith).not.toHaveBeenCalled();
 
     const streamEvent = sw.dispatchFetch('https://sonora.example/api/stream/dQw4w9WgXcQ');
     expect(streamEvent.respondWith).not.toHaveBeenCalled();
@@ -81,9 +132,6 @@ describe('Service Worker stream-route exclusion', () => {
     );
     expect(strictStreamEvent.respondWith).not.toHaveBeenCalled();
 
-    const segmentsEvent = sw.dispatchFetch('https://sonora.example/api/segments/dQw4w9WgXcQ');
-    expect(segmentsEvent.respondWith).not.toHaveBeenCalled();
-
     const searchEvent = sw.dispatchFetch('https://sonora.example/api/search?q=lofi');
     expect(searchEvent.respondWith).not.toHaveBeenCalled();
 
@@ -92,8 +140,14 @@ describe('Service Worker stream-route exclusion', () => {
     });
     expect(staticRangeEvent.respondWith).not.toHaveBeenCalled();
 
-    const crossOriginEvent = sw.dispatchFetch('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
-    expect(crossOriginEvent.respondWith).not.toHaveBeenCalled();
+    const crossOriginAudioEvent = sw.dispatchFetch('https://cdn.example.com/podcast/ep1.mp3', {
+      destination: 'audio',
+      headers: { Range: 'bytes=0-1023' },
+    });
+    expect(crossOriginAudioEvent.respondWith).not.toHaveBeenCalled();
+
+    const crossOriginImgEvent = sw.dispatchFetch('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    expect(crossOriginImgEvent.respondWith).not.toHaveBeenCalled();
   });
 
   it('intercepts same-origin app shell assets and navigation requests', () => {

@@ -1,13 +1,13 @@
-# Sonora: channel feed for audio listening
+# Sonora: lock-screen podcast player
 
-Follow YouTube channels and see their new uploads (title and thumbnail). No Google account or API key.
+Follow podcasts by name and listen with headphones in iPhone Safari while the screen is locked. Keep your existing YouTube channel upload feed alongside it, with zero API keys, cookies, logins, or paid add-ons.
 
-- **Feed:** public YouTube RSS. Items older than 3 days (configurable) and items without a publish date are dropped. Reloads every 5 minutes while open and on return. Shorts hidden by default.
-- **Listening:** tapping an item opens it in [ytify](https://github.com/n-ce/ytify) (`https://ytify.pp.ua/?s=<videoId>`), a third-party service. Sonora does not stream audio itself, because YouTube blocks extraction from cloud hosts. There is no auto-advance between feed items.
-- **Storage:** the channel list is kept only in the browser's `localStorage`. The server stores nothing and has no write, cookie or stream endpoints.
-- **API:** `GET /api/feed?ids=UC...,UC...`, `POST /api/channels/resolve`, `GET /api/search`, `/api/resolve`, `/api/playlist`, `/api/health`.
-
-The sections below predate this design where they mention cookies, streaming, SponsorBlock or PO tokens.
+- **Shows:** search podcasts directly via the public iTunes Search API (`https://itunes.apple.com/search?media=podcast&term=...`). Tap **Follow** to keep shows in the browser's `localStorage`. Each show's page lists its **latest 10 episodes**, even if older than 3 days.
+- **Feed:** fetches podcast RSS episodes through `GET /api/episodes?ids=<collectionIds>`. Only public `https://` hosts (including after redirects) are allowed, with strict timeouts, byte size caps, and a 5-minute server cache. Episodes from the **last 3 days** appear newest-first.
+- **Player:** one persistent `<audio>` element playing each episode's direct RSS enclosure URL. Sets `.src` and calls `.play()` synchronously on tap and on `ended` for lock-screen auto-next, with MediaSession metadata, play/pause, next/previous, `-15s`/`+30s` seek, speed control, sleep timer, and saved resume position.
+- **Channels:** preserves saved YouTube channels and their 3-day upload feed. Auto-suggests a matching podcast via iTunes Search for you to confirm; unmatched channels are labeled **"No podcast version"** with only **"Open in YouTube"**.
+- **Storage & API:** no unauthenticated write endpoints—subscriptions, heard state, queue, and resume positions live in `localStorage`. Active routes: `GET /api/episodes`, `GET /api/feed`, `POST /api/channels/resolve`, `GET /api/health`.
+- **Service Worker:** caches only the app shell (`sonora-shell-v2`) and never intercepts audio destinations, audio file extensions, cross-origin URLs, `/api/*`, or HTTP `Range` requests.
 
 ---
 
