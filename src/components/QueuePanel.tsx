@@ -1,9 +1,9 @@
-import { ChevronDown, ChevronUp, ListMusic, Trash2 } from 'lucide-react';
-import type { EpisodeQueueItem } from '../shared/types.ts';
+import { ArrowDown, ArrowUp, Trash2, X } from 'lucide-react';
+import type { QueueItem } from '../shared/types.ts';
 import { formatDuration } from '../shared/format.ts';
 
 interface QueuePanelProps {
-  queue: EpisodeQueueItem[];
+  queue: QueueItem[];
   currentIndex: number;
   onSelect: (index: number) => void;
   onMove: (from: number, to: number) => void;
@@ -14,10 +14,8 @@ interface QueuePanelProps {
 export function QueuePanel({ queue, currentIndex, onSelect, onMove, onRemove, onClear }: QueuePanelProps) {
   if (queue.length === 0) {
     return (
-      <div className="empty-state" style={{ paddingTop: 20, paddingBottom: 20 }}>
-        <ListMusic size={24} />
-        <p className="empty-title">Queue is empty</p>
-        <p className="empty-desc">Tap an episode or add one to queue for continuous playback.</p>
+      <div className="empty-state" style={{ padding: '20px 12px' }}>
+        <p className="empty-desc">Your queue is empty. Play or queue a track to fill it.</p>
       </div>
     );
   }
@@ -26,68 +24,58 @@ export function QueuePanel({ queue, currentIndex, onSelect, onMove, onRemove, on
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div className="section-header">
         <span className="section-label">Up Next · {queue.length}</span>
-        <button type="button" className="text-link-btn" onClick={onClear}>
+        <button id="btn-clear-queue" type="button" className="text-link-btn" onClick={onClear}>
+          <Trash2 size={13} style={{ marginRight: 4, verticalAlign: '-2px' }} />
           Clear
         </button>
       </div>
-
-      <ul className="track-list" role="list" style={{ gap: 4 }}>
-        {queue.map((ep, idx) => {
+      <ul className="queue-list" role="list">
+        {queue.map((item, idx) => {
           const isCurrent = idx === currentIndex;
           return (
-            <li key={ep.queueId} className={`queue-row ${isCurrent ? 'current' : ''}`}>
-              <button
-                type="button"
-                className="queue-row-tap"
-                onClick={() => onSelect(idx)}
-                aria-label={`Play ${ep.title}`}
-              >
+            <li key={item.queueId} className={`queue-row ${isCurrent ? 'active' : ''}`}>
+              <button type="button" className="queue-select-btn" onClick={() => onSelect(idx)}>
                 <img
-                  src={ep.artwork || '/icons/icon-192.png'}
+                  src={item.thumbnail || '/icons/icon-192.png'}
                   alt=""
                   className="queue-thumb"
                   width={44}
                   height={44}
-                  style={{ objectFit: 'cover', height: 44 }}
                 />
-                <div className="queue-text">
-                  <p className="queue-title">{ep.title}</p>
-                  <p className="queue-sub">
-                    {ep.showTitle}
-                    {ep.duration > 0 ? ` · ${formatDuration(ep.duration)}` : ''}
-                  </p>
-                </div>
+                <span className="queue-text">
+                  <span className="queue-title">{item.title}</span>
+                  <span className="queue-meta tabular">
+                    {item.channel}
+                    {item.duration > 0 ? ` · ${formatDuration(item.duration)}` : ''}
+                  </span>
+                </span>
               </button>
-
               <div className="queue-actions">
                 <button
                   type="button"
                   className="icon-btn compact"
-                  style={{ width: 32, height: 32 }}
                   disabled={idx === 0}
-                  aria-label="Move up"
+                  aria-label={`Move ${item.title} up`}
                   onClick={() => onMove(idx, idx - 1)}
                 >
-                  <ChevronUp size={16} />
+                  <ArrowUp size={15} />
                 </button>
                 <button
                   type="button"
                   className="icon-btn compact"
-                  style={{ width: 32, height: 32 }}
                   disabled={idx === queue.length - 1}
-                  aria-label="Move down"
+                  aria-label={`Move ${item.title} down`}
                   onClick={() => onMove(idx, idx + 1)}
                 >
-                  <ChevronDown size={16} />
+                  <ArrowDown size={15} />
                 </button>
                 <button
                   type="button"
                   className="icon-btn compact"
-                  style={{ width: 32, height: 32 }}
-                  aria-label={`Remove ${ep.title}`}
+                  aria-label={`Remove ${item.title}`}
                   onClick={() => onRemove(idx)}
                 >
-                  <Trash2 size={15} />
+                  <X size={15} />
                 </button>
               </div>
             </li>

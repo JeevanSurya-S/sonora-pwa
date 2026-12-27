@@ -1,7 +1,7 @@
 import { Moon, Settings, Sun } from 'lucide-react';
 import type { ThemePreference } from '../shared/types.ts';
 
-export type AppTab = 'feed' | 'shows' | 'channels';
+export type AppTab = 'feed' | 'search' | 'channels';
 
 interface HeaderProps {
   effectiveTheme: 'light' | 'dark';
@@ -11,7 +11,6 @@ interface HeaderProps {
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
   unheardCount: number;
-  showCount: number;
   channelCount: number;
 }
 
@@ -23,7 +22,6 @@ export function Header(props: HeaderProps) {
     activeTab,
     onTabChange,
     unheardCount,
-    showCount,
     channelCount,
   } = props;
 
@@ -40,7 +38,7 @@ export function Header(props: HeaderProps) {
           />
           <div>
             <h1 className="brand-title">Sonora</h1>
-            <span className="brand-sub">Lock-screen podcast player</span>
+            <span className="brand-sub">Ad-free YouTube audio</span>
           </div>
         </div>
 
@@ -78,14 +76,13 @@ export function Header(props: HeaderProps) {
           {unheardCount > 0 && <span className="tab-count tabular">{unheardCount}</span>}
         </button>
         <button
-          id="tab-shows"
+          id="tab-search"
           type="button"
-          className={`segmented-tab ${activeTab === 'shows' ? 'active' : ''}`}
-          aria-pressed={activeTab === 'shows'}
-          onClick={() => onTabChange('shows')}
+          className={`segmented-tab ${activeTab === 'search' ? 'active' : ''}`}
+          aria-pressed={activeTab === 'search'}
+          onClick={() => onTabChange('search')}
         >
-          Shows
-          {showCount > 0 && <span className="tab-count tabular">{showCount}</span>}
+          Search
         </button>
         <button
           id="tab-channels"

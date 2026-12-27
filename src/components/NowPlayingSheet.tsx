@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ChevronDown,
+  ExternalLink,
   Gauge,
   ListMusic,
   Loader2,
@@ -13,13 +14,22 @@ import {
   SkipForward,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { EpisodeQueueItem, SleepTimerState } from '../shared/types.ts';
+import {
+  SPONSORBLOCK_CATEGORY_META,
+  type ActiveEngine,
+  type QueueItem,
+  type SleepTimerState,
+  type SponsorSegment,
+} from '../shared/types.ts';
 import { formatDuration } from '../shared/format.ts';
 import { QueuePanel } from './QueuePanel.tsx';
 
 interface NowPlayingSheetProps {
-  episode: EpisodeQueueItem;
-  queue: EpisodeQueueItem[];
+  track: QueueItem;
+  activeEngine: ActiveEngine;
+  activeInstanceLabel: string | null;
+  sponsorSegments: SponsorSegment[];
+  queue: QueueItem[];
   currentIndex: number;
   isPlaying: boolean;
   isBuffering: boolean;
@@ -30,6 +40,7 @@ interface NowPlayingSheetProps {
   sleepTimer: SleepTimerState;
   sleepRemainingMs: number | null;
   playbackError: string | null;
+  allEnginesFailed: boolean;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -48,7 +59,10 @@ interface NowPlayingSheetProps {
 
 export function NowPlayingSheet(props: NowPlayingSheetProps) {
   const {
-    episode,
+    track,
+    activeEngine,
+    activeInstanceLabel,
+    sponsorSegments,
     queue,
     currentIndex,
     isPlaying,
@@ -60,6 +74,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
     sleepTimer,
     sleepRemainingMs,
     playbackError,
+    allEnginesFailed,
     onClose,
     onTogglePlay,
     onPrev,
@@ -78,9 +93,18 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
 
   const [showQueue, setShowQueue] = useState(false);
 
-  const safeDuration = duration > 0 ? duration : episode.duration || 0;
+  const safeDuration = duration > 0 ? duration : track.duration || 0;
   const progressPct = safeDuration > 0 ? Math.min(100, Math.max(0, (currentTime / safeDuration) * 100)) : 0;
   const bufferedPct = safeDuration > 0 ? Math.min(100, Math.max(0, (bufferedEnd / safeDuration) * 100)) : 0;
+
+  const engineBadge =
+    activeEngine === 'relay'
+      ? 'Relay'
+      : activeEngine === 'opfs'
+        ? 'OPFS'
+        : activeEngine === 'pool'
+          ? 'Pool'
+          : 'Idle';
 
   const activeSleepLabel =
     sleepTimer.mode === 'end-of-track'
@@ -117,35 +141,73 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
         <div className="np-art-stage">
           <div className={`np-art-frame ${isPlaying ? 'is-playing' : 'is-paused'}`}>
             <img
-              src={episode.artwork || '/icons/icon-512.png'}
-              alt={episode.showTitle}
+              src={track.thumbnail || '/icons/icon-512.png'}
+              alt={track.channel}
               className="np-art"
             />
           </div>
         </div>
 
         <div className="np-meta">
-          <h2 className="np-title">{episode.title}</h2>
-          <div className="np-channel-row">
-            <p className="np-channel">{episode.showTitle}</p>
-            <span className="stream-badge">RSS Audio</span>
+          <h2 className="np-title">{track.title}</h2>
+          <div className="np-channel-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+            <p className="np-channel">{track.channel}</p>
+            <span className="stream-badge" title={activeInstanceLabel ?? undefined}>
+              {engineBadge}
+              {activeInstanceLabel ? ` · ${activeInstanceLabel}` : ''}
+            </span>
           </div>
         </div>
 
-        {playbackError && (
-          <div className="toast error" style={{ marginBottom: 14 }}>
-            <span className="toast-msg">{playbackError}</span>
-            <button type="button" className="text-link-btn" onClick={onRetry}>
-              Retry
-            </button>
+        {(playbackError || allEnginesFailed) && (
+          <div className="toast error" style={{ marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
+            <span className="toast-msg">{playbackError ?? 'All playback engines failed.'}</span>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button type="button" className="text-link-btn" onClick={onRetry}>
+                Retry
+              </button>
+              <a
+                className="text-link-btn"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                href={`https://www.youtube.com/watch?v=${encodeURIComponent(track.videoId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <ExternalLink size={13} />
+                Open in YouTube
+              </a>
+            </div>
           </div>
         )}
 
         <div className="scrubber-block">
           <div className="scrubber-track-wrap">
-            <div className="scrubber-rail">
+            <div className="scrubber-rail" style={{ position: 'relative' }}>
               <div className="scrubber-buffered" style={{ width: `${bufferedPct}%` }} />
               <div className="scrubber-fill" style={{ width: `${progressPct}%` }} />
+              {safeDuration > 0 &&
+                sponsorSegments.map((seg) => {
+                  const left = Math.max(0, Math.min(100, (seg.start / safeDuration) * 100));
+                  const width = Math.max(0.8, Math.min(100 - left, ((seg.end - seg.start) / safeDuration) * 100));
+                  const color = SPONSORBLOCK_CATEGORY_META[seg.category]?.color ?? '#22C55E';
+                  return (
+                    <span
+                      key={seg.uuid}
+                      title={`${SPONSORBLOCK_CATEGORY_META[seg.category]?.label ?? seg.category}: ${formatDuration(seg.start)}–${formatDuration(seg.end)}`}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        bottom: 0,
+                        left: `${left}%`,
+                        width: `${width}%`,
+                        background: color,
+                        opacity: 0.75,
+                        borderRadius: 2,
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  );
+                })}
             </div>
             <div className="scrubber-thumb" style={{ left: `${progressPct}%` }} />
             <input
@@ -183,7 +245,7 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
             id="btn-np-prev"
             type="button"
             className="icon-btn"
-            aria-label="Previous episode"
+            aria-label="Previous track"
             onClick={onPrev}
           >
             <SkipBack size={28} fill="currentColor" />
@@ -209,21 +271,21 @@ export function NowPlayingSheet(props: NowPlayingSheetProps) {
             id="btn-np-next"
             type="button"
             className="icon-btn"
-            aria-label="Next episode"
+            aria-label="Next track"
             onClick={onNext}
           >
             <SkipForward size={28} fill="currentColor" />
           </button>
 
           <button
-            id="btn-np-fwd30"
+            id="btn-np-fwd15"
             type="button"
             className="icon-btn skip-label-btn"
-            aria-label="Seek forward 30 seconds"
-            onClick={() => onSkipBy(30)}
+            aria-label="Seek forward 15 seconds"
+            onClick={() => onSkipBy(15)}
           >
             <RotateCw size={21} />
-            <span className="skip-num tabular">30</span>
+            <span className="skip-num tabular">15</span>
           </button>
         </div>
 

@@ -72,14 +72,6 @@ export interface SponsorSegment {
   videoDuration: number;
 }
 
-export interface SegmentsResponse {
-  videoId: string;
-  categories: SponsorBlockCategory[];
-  segments: SponsorSegment[];
-  cached: boolean;
-  fallback: 'not_found' | 'timeout' | 'error' | null;
-}
-
 export interface Track {
   videoId: string;
   title: string;
@@ -96,14 +88,6 @@ export interface QueueItem extends Track {
   queueId: string;
 }
 
-export interface ChannelPodcastLink {
-  status: 'confirmed' | 'none';
-  collectionId?: string;
-  title?: string;
-  publisher?: string;
-  artwork?: string;
-}
-
 export interface ChannelSubscription {
   channelId: string;
   handle: string | null;
@@ -111,49 +95,6 @@ export interface ChannelSubscription {
   avatar: string;
   url: string;
   addedAt: string;
-  podcast?: ChannelPodcastLink;
-}
-
-export interface PodcastShow {
-  collectionId: string;
-  title: string;
-  publisher: string;
-  artwork: string;
-  genre?: string;
-  trackCount?: number;
-  addedAt: string;
-}
-
-export interface PodcastEpisode {
-  id: string;
-  collectionId: string;
-  showTitle: string;
-  publisher: string;
-  title: string;
-  publishedAt: string | null;
-  duration: number;
-  artwork: string;
-  audioUrl: string;
-  audioType: string;
-}
-
-export interface EpisodeQueueItem extends PodcastEpisode {
-  queueId: string;
-}
-
-export interface EpisodesError {
-  collectionId: string;
-  title: string;
-  error: string;
-}
-
-export interface EpisodesResponse {
-  episodes: PodcastEpisode[];
-  shows: Record<string, PodcastShow>;
-  fetchedAt: string;
-  maxAgeHours: number;
-  limitPerShow: number | null;
-  errors: EpisodesError[];
 }
 
 export interface FeedItem extends Track {
@@ -172,57 +113,95 @@ export interface FeedError {
 export interface FeedResponse {
   items: FeedItem[];
   lastRefreshedAt: string | null;
-  polling: boolean;
   maxAgeHours: number;
   excludeShorts: boolean;
   channelCount: number;
   errors: FeedError[];
 }
 
-export interface ChannelsResponse {
-  channels: ChannelSubscription[];
-}
-
-export interface CookiesStatusResponse {
-  configured: boolean;
-  source: 'env' | 'data-file' | 'none';
-  lineCount: number;
-  updatedAt: string | null;
-}
-
 export interface SearchResponse {
   query: string;
-  source: 'youtube-html' | 'yt-dlp';
-  recency?: SearchRecency;
+  source: 'youtube-html';
+  recency: SearchRecency;
   items: Track[];
   nextPageToken: string | null;
   hasMore: boolean;
   limit: number;
 }
 
-export interface PlaylistResponse {
-  playlistId: string;
-  title: string;
-  channel: string;
-  items: Track[];
-  truncated: boolean;
-  totalCount: number;
+export type InstanceKind = 'piped' | 'invidious' | 'cobalt';
+
+export interface PoolInstanceCandidate {
+  kind: InstanceKind;
+  url: string;
+  name: string;
+  apiEnabled: boolean;
+  cors: boolean | null;
+  region?: string;
+  source: 'registry' | 'docs' | 'custom';
 }
+
+export interface InstancesResponse {
+  instances: PoolInstanceCandidate[];
+  fetchedAt: string;
+  cached: boolean;
+  warnings: string[];
+}
+
+export interface InstanceHealthRecord {
+  url: string;
+  kind: InstanceKind;
+  ewmaMs: number | null;
+  successes: number;
+  failures: number;
+  consecutiveFailures: number;
+  quarantinedUntilMs: number;
+  lastError: string | null;
+  lastStatus: number | null;
+  lastCheckedAtMs: number;
+}
+
+export type ActiveEngine = 'pool' | 'relay' | 'opfs' | null;
+
+export type LockScreenControlMode = 'skip' | 'track';
+
+export interface PlayerSettings {
+  lockScreenMode: LockScreenControlMode;
+  cacheAudioFirst: boolean;
+  opfsEnabled: boolean;
+  relayKey: string;
+}
+
+export const DEFAULT_PLAYER_SETTINGS: PlayerSettings = {
+  lockScreenMode: 'skip',
+  cacheAudioFirst: false,
+  opfsEnabled: true,
+  relayKey: '',
+};
+
+export interface CustomInstancesConfig {
+  piped: string[];
+  invidious: string[];
+  cobalt: string[];
+}
+
+export const DEFAULT_CUSTOM_INSTANCES: CustomInstancesConfig = {
+  piped: [],
+  invidious: [],
+  cobalt: [],
+};
 
 export type ApiErrorCode =
   | 'INVALID_ID'
   | 'INVALID_URL'
   | 'INVALID_QUERY'
   | 'INVALID_CHANNEL'
-  | 'INVALID_COOKIES'
-  | 'DRM_PROTECTED'
-  | 'PRIVATE_VIDEO'
-  | 'UNAVAILABLE'
-  | 'LIVE_UNSUPPORTED'
+  | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  | 'RELAY_DISABLED'
   | 'RATE_LIMITED'
-  | 'EXTRACTOR_ERROR'
-  | 'UPSTREAM_ERROR'
-  | 'RANGE_NOT_SATISFIABLE';
+  | 'UNAVAILABLE'
+  | 'UPSTREAM_ERROR';
 
 export interface ApiErrorBody {
   error: string;
@@ -257,21 +236,19 @@ export const DEFAULT_FEED_SETTINGS: FeedSettings = {
 export interface SponsorBlockSettings {
   enabled: boolean;
   categories: SponsorBlockCategory[];
-  strictLockScreenMode: boolean;
 }
 
 export const DEFAULT_SPONSORBLOCK_SETTINGS: SponsorBlockSettings = {
   enabled: true,
   categories: ['sponsor', 'selfpromo'],
-  strictLockScreenMode: false,
 };
 
 export interface HealthResponse {
   status: 'ok';
-  ytdlp: boolean;
-  ytdlpVersion: string | null;
-  ffmpeg: boolean;
-  ffmpegVersion: string | null;
-  cookiesConfigured: boolean;
-  proxyConfigured: boolean;
+  relayConfigured: boolean;
+  relayDailyMbCap: number;
+  relayUsedBytes: number;
+  relayRemainingBytes: number;
+  relayDayUtc: string;
+  sabrEnabled: boolean;
 }

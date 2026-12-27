@@ -1,8 +1,8 @@
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 export interface ToastMessage {
   id: string;
-  kind: 'error' | 'info';
+  kind: 'info' | 'success' | 'error';
   text: string;
   actionLabel?: string;
   onAction?: () => void;
@@ -17,23 +17,22 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="toast-stack" aria-live="polite">
+    <div className="toast-stack" role="status" aria-live="polite">
       {toasts.map((toast) => (
-        <div
-          key={toast.id}
-          role={toast.kind === 'error' ? 'alert' : 'status'}
-          className={`toast ${toast.kind}`}
-        >
+        <div key={toast.id} className={`toast ${toast.kind}`}>
           {toast.kind === 'error' ? (
-            <AlertCircle size={18} color="var(--danger)" style={{ flexShrink: 0 }} />
+            <AlertCircle size={18} style={{ flexShrink: 0, color: 'var(--danger)' }} />
+          ) : toast.kind === 'success' ? (
+            <CheckCircle2 size={18} style={{ flexShrink: 0, color: 'var(--success)' }} />
           ) : (
-            <CheckCircle2 size={18} color="var(--success)" style={{ flexShrink: 0 }} />
+            <Info size={18} style={{ flexShrink: 0, color: 'var(--accent)' }} />
           )}
           <span className="toast-msg">{toast.text}</span>
           {toast.actionLabel && toast.onAction && (
             <button
               type="button"
               className="text-link-btn"
+              style={{ flexShrink: 0, fontWeight: 600 }}
               onClick={() => {
                 toast.onAction?.();
                 onDismiss(toast.id);
@@ -45,7 +44,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
           <button
             type="button"
             className="icon-btn compact"
-            style={{ width: 28, height: 28 }}
+            style={{ width: 28, height: 28, minWidth: 28, minHeight: 28 }}
             aria-label="Dismiss notification"
             onClick={() => onDismiss(toast.id)}
           >

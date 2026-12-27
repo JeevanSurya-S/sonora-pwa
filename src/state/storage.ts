@@ -1,12 +1,16 @@
 import {
+  DEFAULT_CUSTOM_INSTANCES,
   DEFAULT_FEED_SETTINGS,
+  DEFAULT_PLAYER_SETTINGS,
   DEFAULT_SPONSORBLOCK_SETTINGS,
   SPONSORBLOCK_CATEGORIES,
   type ChannelSubscription,
-  type EpisodeQueueItem,
+  type CustomInstancesConfig,
   type FeedSettings,
   type FeedWindowOption,
-  type PodcastShow,
+  type InstanceHealthRecord,
+  type LockScreenControlMode,
+  type PlayerSettings,
   type QueueItem,
   type RepeatMode,
   type SponsorBlockCategory,
@@ -19,7 +23,7 @@ export const STORAGE_KEYS = {
   theme: 'sonora.v1.theme',
   queue: 'sonora.v1.queue',
   currentIndex: 'sonora.v1.currentIndex',
-  lastPosition: 'sonora.v1.lastPosition',
+  positions: 'sonora.v1.positions',
   recentSearches: 'sonora.v1.recentSearches',
   recentlyPlayed: 'sonora.v1.recentlyPlayed',
   playbackRate: 'sonora.v1.playbackRate',
@@ -30,11 +34,9 @@ export const STORAGE_KEYS = {
   channels: 'sonora.v1.channels',
   heardIds: 'sonora.v1.heardIds',
   feedSettings: 'sonora.v1.feedSettings',
-  shows: 'sonora.v1.shows',
-  heardEpisodes: 'sonora.v1.heardEpisodes',
-  episodePositions: 'sonora.v1.episodePositions',
-  episodeQueue: 'sonora.v1.episodeQueue',
-  episodeIndex: 'sonora.v1.episodeIndex',
+  instanceHealth: 'sonora.v1.instanceHealth',
+  customInstances: 'sonora.v1.customInstances',
+  playerSettings: 'sonora.v1.playerSettings',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -71,11 +73,8 @@ export function loadThemePreference(): ThemePreference {
 export function saveThemePreference(pref: ThemePreference): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
-    if (pref === 'system') {
-      window.localStorage.removeItem(STORAGE_KEYS.theme);
-    } else {
-      window.localStorage.setItem(STORAGE_KEYS.theme, pref);
-    }
+    if (pref === 'system') window.localStorage.removeItem(STORAGE_KEYS.theme);
+    else window.localStorage.setItem(STORAGE_KEYS.theme, pref);
   } catch {
     // ignore
   }
@@ -84,15 +83,17 @@ export function saveThemePreference(pref: ThemePreference): void {
 export function loadQueue(): QueueItem[] {
   const data = readJson<unknown>(STORAGE_KEYS.queue, []);
   return Array.isArray(data)
-    ? data.filter(
-        (item): item is QueueItem =>
-          Boolean(
-            item &&
-              typeof item === 'object' &&
-              typeof (item as QueueItem).videoId === 'string' &&
-              typeof (item as QueueItem).queueId === 'string',
-          ),
-      )
+    ? data
+        .filter(
+          (item): item is QueueItem =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as QueueItem).videoId === 'string' &&
+                typeof (item as QueueItem).queueId === 'string',
+            ),
+        )
+        .slice(0, 200)
     : [];
 }
 
@@ -109,13 +110,29 @@ export function saveCurrentIndex(idx: number): void {
   writeJson(STORAGE_KEYS.currentIndex, idx);
 }
 
-export function loadLastPosition(): number {
-  const pos = readJson<number>(STORAGE_KEYS.lastPosition, 0);
-  return typeof pos === 'number' && Number.isFinite(pos) && pos >= 0 ? pos : 0;
+export function loadVideoPositions(): Record<string, number> {
+  const raw = readJson<unknown>(STORAGE_KEYS.positions, {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      out[k] = Math.floor(v);
+    }
+  }
+  return out;
 }
 
-export function saveLastPosition(pos: number): void {
-  writeJson(STORAGE_KEYS.lastPosition, Math.max(0, Math.floor(pos)));
+export function saveVideoPosition(videoId: string, seconds: number): void {
+  const map = loadVideoPositions();
+  if (seconds <= 1) delete map[videoId];
+  else map[videoId] = Math.floor(seconds);
+  const keys = Object.keys(map);
+  if (keys.length > 250) {
+    for (const old of keys.slice(0, keys.length - 250)) {
+      delete map[old];
+    }
+  }
+  writeJson(STORAGE_KEYS.positions, map);
 }
 
 export function loadRecentSearches(): string[] {
@@ -237,14 +254,9 @@ export function loadSponsorBlockSettings(): SponsorBlockSettings {
   const categories = Array.isArray(raw.categories)
     ? raw.categories.filter((c): c is SponsorBlockCategory => typeof c === 'string' && validSet.has(c))
     : [...DEFAULT_SPONSORBLOCK_SETTINGS.categories];
-
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_SPONSORBLOCK_SETTINGS.enabled,
     categories,
-    strictLockScreenMode:
-      typeof raw.strictLockScreenMode === 'boolean'
-        ? raw.strictLockScreenMode
-        : DEFAULT_SPONSORBLOCK_SETTINGS.strictLockScreenMode,
   };
 }
 
@@ -252,95 +264,74 @@ export function saveSponsorBlockSettings(settings: SponsorBlockSettings): void {
   writeJson(STORAGE_KEYS.sponsorBlock, settings);
 }
 
-export function loadFollowedShows(): PodcastShow[] {
-  const items = readJson<unknown>(STORAGE_KEYS.shows, []);
-  return Array.isArray(items)
-    ? items
-        .filter(
-          (s): s is PodcastShow =>
-            Boolean(
-              s &&
-                typeof s === 'object' &&
-                typeof (s as PodcastShow).collectionId === 'string' &&
-                /^\d{1,15}$/.test((s as PodcastShow).collectionId) &&
-                typeof (s as PodcastShow).title === 'string',
-            ),
-        )
-        .slice(0, 100)
-    : [];
-}
-
-export function saveFollowedShows(shows: PodcastShow[]): void {
-  writeJson(STORAGE_KEYS.shows, shows.slice(0, 100));
-}
-
-export function loadHeardEpisodes(): string[] {
-  const items = readJson<unknown>(STORAGE_KEYS.heardEpisodes, []);
-  return Array.isArray(items)
-    ? items.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 1000)
-    : [];
-}
-
-export function saveHeardEpisodes(ids: string[]): void {
-  writeJson(STORAGE_KEYS.heardEpisodes, ids.slice(0, 1000));
-}
-
-export function loadEpisodePositions(): Record<string, number> {
-  const raw = readJson<unknown>(STORAGE_KEYS.episodePositions, {});
+export function loadInstanceHealthMap(): Record<string, InstanceHealthRecord> {
+  const raw = readJson<unknown>(STORAGE_KEYS.instanceHealth, {});
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const clean: Record<string, number> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-      clean[k] = Math.floor(v);
+  return raw as Record<string, InstanceHealthRecord>;
+}
+
+export function saveInstanceHealthMap(map: Record<string, InstanceHealthRecord>): void {
+  writeJson(STORAGE_KEYS.instanceHealth, map);
+}
+
+function sanitizeUrlList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim().replace(/\/+$/, '');
+    if (!trimmed) continue;
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'https:') continue;
+      const normalized = `${u.origin}${u.pathname.replace(/\/+$/, '')}`;
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    } catch {
+      // skip invalid URLs
     }
   }
-  return clean;
+  return out.slice(0, 30);
 }
 
-export function saveEpisodePosition(episodeId: string, positionSeconds: number): void {
-  const current = loadEpisodePositions();
-  if (positionSeconds <= 1) {
-    delete current[episodeId];
-  } else {
-    current[episodeId] = Math.floor(positionSeconds);
-  }
-  const keys = Object.keys(current);
-  if (keys.length > 200) {
-    for (const oldKey of keys.slice(0, keys.length - 200)) {
-      delete current[oldKey];
-    }
-  }
-  writeJson(STORAGE_KEYS.episodePositions, current);
+export function loadCustomInstances(): CustomInstancesConfig {
+  const raw = readJson<Partial<CustomInstancesConfig>>(
+    STORAGE_KEYS.customInstances,
+    DEFAULT_CUSTOM_INSTANCES,
+  );
+  return {
+    piped: sanitizeUrlList(raw.piped),
+    invidious: sanitizeUrlList(raw.invidious),
+    cobalt: sanitizeUrlList(raw.cobalt),
+  };
 }
 
-export function loadEpisodeQueue(): EpisodeQueueItem[] {
-  const data = readJson<unknown>(STORAGE_KEYS.episodeQueue, []);
-  return Array.isArray(data)
-    ? data
-        .filter(
-          (item): item is EpisodeQueueItem =>
-            Boolean(
-              item &&
-                typeof item === 'object' &&
-                typeof (item as EpisodeQueueItem).id === 'string' &&
-                typeof (item as EpisodeQueueItem).queueId === 'string' &&
-                typeof (item as EpisodeQueueItem).audioUrl === 'string' &&
-                /^https:\/\//i.test((item as EpisodeQueueItem).audioUrl),
-            ),
-        )
-        .slice(0, 200)
-    : [];
+export function saveCustomInstances(cfg: CustomInstancesConfig): void {
+  writeJson(STORAGE_KEYS.customInstances, {
+    piped: sanitizeUrlList(cfg.piped),
+    invidious: sanitizeUrlList(cfg.invidious),
+    cobalt: sanitizeUrlList(cfg.cobalt),
+  });
 }
 
-export function saveEpisodeQueue(queue: EpisodeQueueItem[]): void {
-  writeJson(STORAGE_KEYS.episodeQueue, queue.slice(0, 200));
+export function loadPlayerSettings(): PlayerSettings {
+  const raw = readJson<Partial<PlayerSettings>>(STORAGE_KEYS.playerSettings, DEFAULT_PLAYER_SETTINGS);
+  const lockScreenMode: LockScreenControlMode = raw.lockScreenMode === 'track' ? 'track' : 'skip';
+  return {
+    lockScreenMode,
+    cacheAudioFirst:
+      typeof raw.cacheAudioFirst === 'boolean'
+        ? raw.cacheAudioFirst
+        : DEFAULT_PLAYER_SETTINGS.cacheAudioFirst,
+    opfsEnabled:
+      typeof raw.opfsEnabled === 'boolean' ? raw.opfsEnabled : DEFAULT_PLAYER_SETTINGS.opfsEnabled,
+    relayKey: typeof raw.relayKey === 'string' ? raw.relayKey.trim() : '',
+  };
 }
 
-export function loadEpisodeIndex(): number {
-  const idx = readJson<number>(STORAGE_KEYS.episodeIndex, -1);
-  return typeof idx === 'number' && Number.isInteger(idx) ? idx : -1;
-}
-
-export function saveEpisodeIndex(idx: number): void {
-  writeJson(STORAGE_KEYS.episodeIndex, idx);
+export function savePlayerSettings(settings: PlayerSettings): void {
+  writeJson(STORAGE_KEYS.playerSettings, settings);
 }

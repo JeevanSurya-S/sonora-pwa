@@ -1,8 +1,9 @@
 import { Loader2, Pause, Play, SkipForward } from 'lucide-react';
-import type { EpisodeQueueItem } from '../shared/types.ts';
+import type { ActiveEngine, QueueItem } from '../shared/types.ts';
 
 interface MiniPlayerProps {
-  episode: EpisodeQueueItem;
+  track: QueueItem;
+  activeEngine: ActiveEngine;
   isPlaying: boolean;
   isBuffering: boolean;
   currentTime: number;
@@ -13,7 +14,8 @@ interface MiniPlayerProps {
 }
 
 export function MiniPlayer({
-  episode,
+  track,
+  activeEngine,
   isPlaying,
   isBuffering,
   currentTime,
@@ -23,6 +25,8 @@ export function MiniPlayer({
   onExpand,
 }: MiniPlayerProps) {
   const pct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const engineLabel =
+    activeEngine === 'relay' ? 'Relay' : activeEngine === 'opfs' ? 'OPFS' : activeEngine === 'pool' ? 'Pool' : '';
 
   return (
     <div className="mini-player-anchor">
@@ -31,19 +35,22 @@ export function MiniPlayer({
           id="btn-mini-expand"
           type="button"
           className="mini-expand-btn"
-          aria-label={`Open Now Playing: ${episode.title}`}
+          aria-label={`Open Now Playing: ${track.title}`}
           onClick={onExpand}
         >
           <img
-            src={episode.artwork || '/icons/icon-192.png'}
+            src={track.thumbnail || '/icons/icon-192.png'}
             alt=""
             className="mini-art"
             width={46}
             height={46}
           />
           <div className="mini-text">
-            <p className="mini-title">{episode.title}</p>
-            <p className="mini-subtitle">{episode.showTitle}</p>
+            <p className="mini-title">{track.title}</p>
+            <p className="mini-subtitle">
+              {track.channel}
+              {engineLabel ? ` · ${engineLabel}` : ''}
+            </p>
           </div>
         </button>
 
@@ -67,7 +74,7 @@ export function MiniPlayer({
             id="btn-mini-next"
             type="button"
             className="icon-btn"
-            aria-label="Next episode"
+            aria-label="Next track"
             onClick={onNext}
           >
             <SkipForward size={20} />

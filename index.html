@@ -2,46 +2,24 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Sonora — Lock-Screen Podcast Player</title>
     <meta
-      name="description"
-      content="Free podcast player for iPhone Safari with lock-screen and headphone controls, plus your YouTube channel upload feed."
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1"
     />
-
-    <!-- iOS Safari Standalone PWA Meta -->
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#faf7f2" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0e0d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Sonora" />
-    <meta name="format-detection" content="telephone=no" />
-
-    <!-- Adaptive theme color for Safari chrome & Dynamic Island -->
-    <meta name="theme-color" content="#F7F5F0" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0F1114" media="(prefers-color-scheme: dark)" />
-
+    <meta
+      name="description"
+      content="Zero-account, ad-free YouTube audio PWA for iPhone Safari with hybrid pool racing and protected SABR fallback."
+    />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-
-    <!-- Pre-paint theme bootstrap to avoid flash -->
-    <script>
-      (function () {
-        try {
-          var pref = localStorage.getItem('sonora.v1.theme');
-          var theme =
-            pref === 'light' || pref === 'dark'
-              ? pref
-              : window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
-                ? 'light'
-                : 'dark';
-          document.documentElement.setAttribute('data-theme', theme);
-        } catch (e) {
-          document.documentElement.setAttribute('data-theme', 'dark');
-        }
-      })();
-    </script>
+    <title>Sonora — YouTube Audio Player</title>
   </head>
   <body>
     <div id="root"></div>
