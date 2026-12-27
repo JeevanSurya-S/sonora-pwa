@@ -7,12 +7,6 @@ import { createCookiesService, type CookiesService } from './services/cookiesSer
 import { createChannelService, type ChannelService } from './services/channelService.js';
 import { createFeedService, type FeedService } from './services/feedService.js';
 import { createSearchService, type SearchService } from './services/searchService.js';
-import { createStreamService, type StreamService } from './services/streamService.js';
-import { createSponsorBlockService, type SponsorBlockService } from './services/sponsorBlockService.js';
-import {
-  createSponsorBlockTempService,
-  type SponsorBlockTempService,
-} from './services/sponsorBlockTempService.js';
 import { createApiRouter } from './routes/api.js';
 import { AppError } from './utils/errors.js';
 
@@ -23,11 +17,7 @@ export interface AppOverrides {
   channelService?: ChannelService;
   feedService?: FeedService;
   searchService?: SearchService;
-  streamService?: StreamService;
-  sponsorBlockService?: SponsorBlockService;
-  sponsorBlockTempService?: SponsorBlockTempService;
   fetchFn?: typeof fetch;
-  enablePoller?: boolean;
 }
 
 export interface CreatedApp {
@@ -43,16 +33,8 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
 
   const cookiesService = overrides.cookiesService ?? createCookiesService(config);
   const channelService = overrides.channelService ?? createChannelService(config, runner, cookiesService, fetchFn);
-  const feedService = overrides.feedService ?? createFeedService(config, channelService, runner, cookiesService, fetchFn);
+  const feedService = overrides.feedService ?? createFeedService(config, runner, cookiesService, fetchFn);
   const searchService = overrides.searchService ?? createSearchService(config, runner, cookiesService, fetchFn);
-  const streamService = overrides.streamService ?? createStreamService(config, runner, cookiesService);
-  const sponsorBlockService = overrides.sponsorBlockService ?? createSponsorBlockService(config, fetchFn);
-  const sponsorBlockTempService =
-    overrides.sponsorBlockTempService ?? createSponsorBlockTempService(config, runner, cookiesService);
-
-  if (overrides.enablePoller) {
-    feedService.startPoller();
-  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -81,13 +63,9 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
       config,
       runner,
       searchService,
-      streamService,
-      sponsorBlockService,
-      sponsorBlockTempService,
       channelService,
       feedService,
       cookiesService,
-      fetchFn,
     }),
   );
 
@@ -164,9 +142,6 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
   return {
     app,
     config,
-    cleanup: () => {
-      feedService.stopPoller();
-      sponsorBlockTempService.dispose();
-    },
+    cleanup: () => {},
   };
 }

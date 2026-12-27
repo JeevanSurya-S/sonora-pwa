@@ -2,7 +2,7 @@
  * CRITICAL: Explicitly bypasses /api/stream/*, all /api/* routes, and any HTTP Range request
  * so iOS Safari AVFoundation Range 206 streaming and lock-screen seeks never deadlock.
  */
-const CACHE_NAME = 'sonora-shell-v1';
+const CACHE_NAME = 'sonora-shell-v2';
 const APP_SHELL = [
   '/',
   '/index.html',

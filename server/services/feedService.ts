@@ -3,31 +3,25 @@ import type { ChannelSubscription, FeedError, FeedItem, FeedResponse } from '../
 import { buildYouTubeThumbnail, isValidChannelId, isValidVideoId } from '../../src/shared/youtubeUrl.js';
 import { parseYtDlpUploadDate } from '../../src/shared/format.js';
 import type { ProcessRunner } from './processRunner.js';
-import type { ChannelService } from './channelService.js';
 import type { CookiesService } from './cookiesService.js';
 import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 
 export interface FeedQueryOptions {
   maxAgeHours?: number;
   excludeShorts?: boolean;
-  channelId?: string;
+  force?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface FeedService {
-  getFeed(options?: FeedQueryOptions): FeedResponse;
-  refreshFeed(options?: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal }): Promise<FeedResponse>;
-  refreshChannel(
-    channel: ChannelSubscription,
-    options?: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal },
-  ): Promise<FeedItem[]>;
-  removeChannelItems(channelId: string): void;
-  startPoller(): void;
-  stopPoller(): void;
+  getFeed(channelIds: string[], options?: FeedQueryOptions): Promise<FeedResponse>;
 }
 
 const MAX_FEED_ITEMS = 250;
 const POLL_CONCURRENCY = 3;
 const RSS_TIMEOUT_MS = 8000;
+const CACHE_TTL_MS = 4 * 60_000;
+const CACHE_MAX_ENTRIES = 300;
 
 function decodeXmlEntities(raw: string): string {
   return raw
@@ -172,56 +166,19 @@ function parseYtDlpFeedOutput(stdout: string, channel: ChannelSubscription): Fee
 
 export function createFeedService(
   config: AppConfig,
-  channelService: ChannelService,
   runner: ProcessRunner,
   cookiesService?: CookiesService,
   fetchFn: typeof fetch = fetch,
 ): FeedService {
-  let storedItems: FeedItem[] = [];
-  let lastRefreshedAt: string | null = null;
-  let lastErrors: FeedError[] = [];
-  let polling = false;
-  let lastExcludeShorts = false;
-  let pollTimer: NodeJS.Timeout | null = null;
-  let startupTimer: NodeJS.Timeout | null = null;
-  let activeRefresh: Promise<FeedResponse> | null = null;
+  const cache = new Map<string, { at: number; items: FeedItem[] }>();
 
-  function purgeByAge(items: FeedItem[], maxAgeHours: number, nowMs = Date.now()): FeedItem[] {
-    if (!Number.isFinite(maxAgeHours) || maxAgeHours <= 0) {
-      return items.slice(0, MAX_FEED_ITEMS);
-    }
-    const cutoffMs = nowMs - maxAgeHours * 3_600_000;
-    return items
-      .filter((item) => {
-        if (!item.publishedAt) return true;
-        const ts = Date.parse(item.publishedAt);
-        if (Number.isNaN(ts)) return true;
-        return ts >= cutoffMs;
-      })
-      .slice(0, MAX_FEED_ITEMS);
-  }
-
-  function sortItems(items: FeedItem[]): FeedItem[] {
-    return [...items].sort((a, b) => {
-      const ta = a.publishedAt ? Date.parse(a.publishedAt) : 0;
-      const tb = b.publishedAt ? Date.parse(b.publishedAt) : 0;
-      return tb - ta;
+  /** Only items with a real publish date inside the window; undated items are dropped. */
+  function withinWindow(items: FeedItem[], maxAgeHours: number): FeedItem[] {
+    const cutoffMs = maxAgeHours > 0 ? Date.now() - maxAgeHours * 3_600_000 : 0;
+    return items.filter((item) => {
+      const ts = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+      return Number.isFinite(ts) && ts >= cutoffMs;
     });
-  }
-
-  function mergeItems(existing: FeedItem[], incoming: FeedItem[], maxAgeHours: number): FeedItem[] {
-    const byId = new Map<string, FeedItem>();
-    for (const item of existing) byId.set(item.videoId, item);
-    for (const item of incoming) {
-      const prev = byId.get(item.videoId);
-      byId.set(item.videoId, {
-        ...prev,
-        ...item,
-        duration: item.duration > 0 ? item.duration : prev?.duration ?? 0,
-        publishedAt: item.publishedAt ?? prev?.publishedAt ?? null,
-      });
-    }
-    return purgeByAge(sortItems([...byId.values()]), maxAgeHours);
   }
 
   async function fetchRss(url: string, signal?: AbortSignal): Promise<{ ok: boolean; status: number; body: string }> {
@@ -301,172 +258,77 @@ export function createFeedService(
     return parseYtDlpFeedOutput(result.stdout, channel);
   }
 
-  function buildResponse(options: FeedQueryOptions = {}): FeedResponse {
-    const maxAgeHours =
-      typeof options.maxAgeHours === 'number' && Number.isFinite(options.maxAgeHours) && options.maxAgeHours >= 0
-        ? options.maxAgeHours
-        : config.feedMaxAgeHours;
-    const excludeShorts = options.excludeShorts ?? lastExcludeShorts;
-    const channels = channelService.listChannels();
-    const followedIds = new Set(channels.map((c) => c.channelId));
+  async function cachedChannelFeed(
+    channelId: string,
+    excludeShorts: boolean,
+    force: boolean,
+    signal?: AbortSignal,
+  ): Promise<FeedItem[]> {
+    const key = `${channelId}:${excludeShorts}`;
+    const hit = cache.get(key);
+    if (hit && !force && Date.now() - hit.at < CACHE_TTL_MS) return hit.items;
 
-    // Enforce rolling window purge on every GET /api/feed read
-    storedItems = purgeByAge(
-      storedItems.filter((item) => followedIds.has(item.channelId)),
-      maxAgeHours,
-    );
-
-    let items = storedItems;
-    if (excludeShorts) {
-      items = items.filter((item) => !item.isShort);
-    }
-    if (options.channelId && isValidChannelId(options.channelId)) {
-      items = items.filter((item) => item.channelId === options.channelId);
-    }
-
-    return {
-      items,
-      lastRefreshedAt,
-      polling,
-      maxAgeHours,
-      excludeShorts,
-      channelCount: channels.length,
-      errors: [...lastErrors],
+    const channel: ChannelSubscription = {
+      channelId,
+      handle: null,
+      title: channelId,
+      avatar: '',
+      url: `https://www.youtube.com/channel/${channelId}`,
+      addedAt: '',
     };
-  }
-
-  async function refreshFeed(
-    options: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal } = {},
-  ): Promise<FeedResponse> {
-    if (activeRefresh) return activeRefresh;
-
-    const maxAgeHours =
-      typeof options.maxAgeHours === 'number' && Number.isFinite(options.maxAgeHours) && options.maxAgeHours >= 0
-        ? options.maxAgeHours
-        : config.feedMaxAgeHours;
-    const excludeShorts = options.excludeShorts ?? lastExcludeShorts;
-    lastExcludeShorts = excludeShorts;
-
-    const job = (async (): Promise<FeedResponse> => {
-      polling = true;
-      const errors: FeedError[] = [];
-      const fetched: FeedItem[] = [];
-      const channels = channelService.listChannels();
-
-      try {
-        // Bounded concurrency keeps Railway free-tier RAM usage flat
-        for (let i = 0; i < channels.length; i += POLL_CONCURRENCY) {
-          const batch = channels.slice(i, i + POLL_CONCURRENCY);
-          const settled = await Promise.all(
-            batch.map(async (channel) => {
-              try {
-                const items = await fetchChannelFeed(channel, excludeShorts, options.signal);
-                return { ok: true as const, channel, items };
-              } catch (err) {
-                return {
-                  ok: false as const,
-                  channel,
-                  error: err instanceof Error ? err.message : 'Feed fetch failed',
-                };
-              }
-            }),
-          );
-          for (const res of settled) {
-            if (res.ok) fetched.push(...res.items);
-            else errors.push({ channelId: res.channel.channelId, title: res.channel.title, error: res.error });
-          }
-        }
-
-        const followedIds = new Set(channels.map((c) => c.channelId));
-        const existingFollowed = storedItems.filter((item) => followedIds.has(item.channelId));
-        // Keep up to effective maxAgeHours (purge stale items on every poll cycle)
-        storedItems = mergeItems(existingFollowed, fetched, maxAgeHours);
-        lastErrors = errors;
-        lastRefreshedAt = new Date().toISOString();
-      } finally {
-        polling = false;
-        activeRefresh = null;
-      }
-
-      return buildResponse({ maxAgeHours, excludeShorts });
-    })();
-
-    activeRefresh = job;
-    return job;
+    try {
+      const items = await fetchChannelFeed(channel, excludeShorts, signal);
+      cache.delete(key);
+      cache.set(key, { at: Date.now(), items });
+      if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
+      return items;
+    } catch (err) {
+      if (hit) return hit.items; // keep the last good list through a temporary outage
+      throw err;
+    }
   }
 
   return {
-    getFeed(options = {}) {
-      return buildResponse(options);
-    },
-
-    refreshFeed,
-
-    async refreshChannel(
-      channel: ChannelSubscription,
-      options: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal } = {},
-    ): Promise<FeedItem[]> {
+    async getFeed(channelIds, options = {}) {
       const maxAgeHours =
         typeof options.maxAgeHours === 'number' && Number.isFinite(options.maxAgeHours) && options.maxAgeHours >= 0
           ? options.maxAgeHours
           : config.feedMaxAgeHours;
-      const excludeShorts = options.excludeShorts ?? lastExcludeShorts;
+      const excludeShorts = options.excludeShorts ?? true;
+      const ids = [...new Set(channelIds.filter(isValidChannelId))].slice(0, 100);
+      const errors: FeedError[] = [];
+      const byId = new Map<string, FeedItem>();
 
-      try {
-        const items = await fetchChannelFeed(channel, excludeShorts, options.signal);
-        const followedIds = new Set(channelService.listChannels().map((c) => c.channelId));
-        if (followedIds.has(channel.channelId)) {
-          const existingFollowed = storedItems.filter((item) => followedIds.has(item.channelId));
-          storedItems = mergeItems(existingFollowed, items, maxAgeHours);
-          lastErrors = lastErrors.filter((e) => e.channelId !== channel.channelId);
-          lastRefreshedAt = new Date().toISOString();
-        }
-        return items;
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Feed fetch failed';
-        lastErrors = [
-          ...lastErrors.filter((e) => e.channelId !== channel.channelId),
-          { channelId: channel.channelId, title: channel.title, error: message },
-        ];
-        throw err;
+      for (let i = 0; i < ids.length; i += POLL_CONCURRENCY) {
+        await Promise.all(
+          ids.slice(i, i + POLL_CONCURRENCY).map(async (id) => {
+            try {
+              const items = await cachedChannelFeed(id, excludeShorts, options.force === true, options.signal);
+              for (const item of items) byId.set(item.videoId, item);
+            } catch (err) {
+              errors.push({
+                channelId: id,
+                title: id,
+                error: err instanceof Error ? err.message : 'Feed fetch failed',
+              });
+            }
+          }),
+        );
       }
-    },
 
-    removeChannelItems(channelId: string) {
-      storedItems = storedItems.filter((i) => i.channelId !== channelId);
-      lastErrors = lastErrors.filter((e) => e.channelId !== channelId);
-    },
+      let items = withinWindow([...byId.values()], maxAgeHours);
+      if (excludeShorts) items = items.filter((item) => !item.isShort);
+      items.sort((a, b) => Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!));
 
-    startPoller() {
-      if (pollTimer) return;
-      const intervalMs = Math.max(60_000, config.feedPollIntervalMs);
-      // Initial non-blocking poll shortly after boot
-      startupTimer = setTimeout(() => {
-        if (channelService.listChannels().length > 0) {
-          void refreshFeed({ maxAgeHours: config.feedMaxAgeHours, excludeShorts: lastExcludeShorts });
-        }
-      }, 2000);
-      startupTimer.unref();
-
-      pollTimer = setInterval(() => {
-        if (channelService.listChannels().length > 0) {
-          void refreshFeed({ maxAgeHours: config.feedMaxAgeHours, excludeShorts: lastExcludeShorts });
-        } else {
-          storedItems = purgeByAge(storedItems, config.feedMaxAgeHours);
-        }
-      }, intervalMs);
-      pollTimer.unref();
-    },
-
-    stopPoller() {
-      if (startupTimer) {
-        clearTimeout(startupTimer);
-        startupTimer = null;
-      }
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
+      return {
+        items: items.slice(0, MAX_FEED_ITEMS),
+        lastRefreshedAt: new Date().toISOString(),
+        polling: false,
+        maxAgeHours,
+        excludeShorts,
+        channelCount: ids.length,
+        errors,
+      };
     },
   };
 }

@@ -5,33 +5,17 @@ import { isValidPlaylistId, isValidVideoId, parseYouTubeInput } from '../../src/
 import { AppError } from '../utils/errors.js';
 import type { ProcessRunner } from '../services/processRunner.js';
 import type { SearchService } from '../services/searchService.js';
-import type { StreamService } from '../services/streamService.js';
-import type { SponsorBlockService } from '../services/sponsorBlockService.js';
-import type { SponsorBlockTempService } from '../services/sponsorBlockTempService.js';
 import type { ChannelService } from '../services/channelService.js';
 import type { FeedService } from '../services/feedService.js';
 import type { CookiesService } from '../services/cookiesService.js';
-import { proxyDirectStream, proxyTempFileWithRange } from '../services/rangeProxy.js';
 
 export interface ApiDeps {
   config: AppConfig;
   runner: ProcessRunner;
   searchService: SearchService;
-  streamService: StreamService;
-  sponsorBlockService: SponsorBlockService;
-  sponsorBlockTempService: SponsorBlockTempService;
   channelService: ChannelService;
   feedService: FeedService;
   cookiesService: CookiesService;
-  fetchFn?: typeof fetch;
-}
-
-function parseCategoriesQuery(raw: unknown): string[] | undefined {
-  if (typeof raw !== 'string' || !raw.trim()) return undefined;
-  return raw
-    .split(',')
-    .map((c) => c.trim())
-    .filter(Boolean);
 }
 
 function parseMaxAgeHours(raw: unknown, fallback: number): number {
@@ -71,13 +55,9 @@ export function createApiRouter(deps: ApiDeps): Router {
     config,
     runner,
     searchService,
-    streamService,
-    sponsorBlockService,
-    sponsorBlockTempService,
     channelService,
     feedService,
     cookiesService,
-    fetchFn,
   } = deps;
 
   router.get('/health', async (_req: Request, res: Response, next: NextFunction) => {
@@ -93,7 +73,6 @@ export function createApiRouter(deps: ApiDeps): Router {
         ytdlpVersion,
         ffmpeg: Boolean(ffmpegVersion),
         ffmpegVersion,
-        channelCount: channelService.listChannels().length,
         cookiesConfigured: cookiesService.getStatus().configured,
         proxyConfigured: Boolean(config.ytdlpProxy),
       };
@@ -104,140 +83,38 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
   });
 
-  // Channels API (zero-account subscriptions stored in ./data/channels.json + localStorage sync)
-  router.get('/channels', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json({ channels: channelService.listChannels() });
-  });
-
-  router.post('/channels', async (req: Request, res: Response, next: NextFunction) => {
+  // The server keeps no subscriptions and takes no writes: the list lives on the phone.
+  router.post('/channels/resolve', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const body = req.body as { input?: unknown; url?: unknown } | undefined;
-      const input =
-        typeof body?.input === 'string'
-          ? body.input.trim()
-          : typeof body?.url === 'string'
-            ? body.url.trim()
-            : '';
+      const body = req.body as { input?: unknown } | undefined;
+      const input = typeof body?.input === 'string' ? body.input.trim().slice(0, 300) : '';
       if (!input) {
         throw new AppError(400, 'INVALID_CHANNEL', 'Missing channel URL, @handle, video link, or name.', false);
       }
 
       const controller = new AbortController();
-      const onClose = () => {
+      res.once('close', () => {
         if (!res.writableEnded) controller.abort();
-      };
-      res.once('close', onClose);
-
-      try {
-        const channel = await channelService.addChannel(input, controller.signal);
-        // Kick off an immediate non-blocking feed fetch for the newly added channel
-        void feedService
-          .refreshChannel(channel, { maxAgeHours: config.feedMaxAgeHours })
-          .catch(() => {});
-        res.status(201).json({ channel, channels: channelService.listChannels() });
-      } finally {
-        res.removeListener('close', onClose);
-      }
+      });
+      res.json({ channel: await channelService.resolveChannel(input, controller.signal) });
     } catch (err) {
       next(err);
     }
   });
 
-  router.post('/channels/sync', async (req: Request, res: Response, next: NextFunction) => {
+  router.get('/feed', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const body = req.body as { channels?: unknown; maxAgeHours?: unknown; excludeShorts?: unknown } | undefined;
-      if (!Array.isArray(body?.channels)) {
-        throw new AppError(400, 'INVALID_CHANNEL', 'Request body must include a "channels" array.', false);
-      }
-
-      const channels = channelService.syncChannels(body.channels);
-      const maxAgeHours = parseMaxAgeHours(body.maxAgeHours, config.feedMaxAgeHours);
-      const excludeShorts = parseExcludeShorts(body.excludeShorts);
-
-      if (channels.length > 0) {
-        void feedService.refreshFeed({ maxAgeHours, excludeShorts });
-      }
-      res.json({ channels, syncedCount: channels.length });
+      const ids = typeof req.query.ids === 'string' ? req.query.ids.split(',') : [];
+      const feed = await feedService.getFeed(ids, {
+        maxAgeHours: parseMaxAgeHours(req.query.maxAgeHours, config.feedMaxAgeHours),
+        excludeShorts: parseExcludeShorts(req.query.excludeShorts),
+        force: req.query.force === '1',
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(feed);
     } catch (err) {
       next(err);
     }
-  });
-
-  router.delete('/channels/:channelId', (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const channelId = String(req.params.channelId ?? '').trim();
-      const result = channelService.removeChannel(channelId);
-      feedService.removeChannelItems(channelId);
-      res.json(result);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Automatic Feed API with rolling window purge
-  router.get('/feed', (req: Request, res: Response) => {
-    const maxAgeHours = parseMaxAgeHours(req.query.maxAgeHours, config.feedMaxAgeHours);
-    const excludeShorts = parseExcludeShorts(req.query.excludeShorts);
-    const channelId = typeof req.query.channelId === 'string' ? req.query.channelId.trim() : undefined;
-
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(feedService.getFeed({ maxAgeHours, excludeShorts, channelId }));
-  });
-
-  router.post('/feed/refresh', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = (req.body ?? {}) as { maxAgeHours?: unknown; excludeShorts?: unknown };
-      const maxAgeHours = parseMaxAgeHours(
-        body.maxAgeHours ?? req.query.maxAgeHours,
-        config.feedMaxAgeHours,
-      );
-      const excludeShorts = parseExcludeShorts(body.excludeShorts ?? req.query.excludeShorts);
-
-      const controller = new AbortController();
-      const onClose = () => {
-        if (!res.writableEnded) controller.abort();
-      };
-      res.once('close', onClose);
-
-      try {
-        const feed = await feedService.refreshFeed({
-          maxAgeHours,
-          excludeShorts,
-          signal: controller.signal,
-        });
-        res.setHeader('Cache-Control', 'no-store');
-        res.json(feed);
-      } finally {
-        res.removeListener('close', onClose);
-      }
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Optional cookies.txt management for Settings paste box (never echoes cookie contents)
-  router.get('/settings/cookies', (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(cookiesService.getStatus());
-  });
-
-  router.post('/settings/cookies', (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const body = req.body as { cookies?: unknown } | undefined;
-      const raw = typeof body?.cookies === 'string' ? body.cookies : '';
-      const status = cookiesService.saveCookies(raw);
-      streamService.clearCache();
-      res.json(status);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/settings/cookies', (_req: Request, res: Response) => {
-    const status = cookiesService.clearCookies();
-    streamService.clearCache();
-    res.json(status);
   });
 
   // Search, Resolve & Playlist (zero API key — YouTube HTML + yt-dlp fallback)
@@ -321,65 +198,6 @@ export function createApiRouter(deps: ApiDeps): Router {
       next(err);
     }
   });
-
-  router.get('/segments/:videoId', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const videoId = String(req.params.videoId ?? '').trim();
-      if (!isValidVideoId(videoId)) {
-        throw new AppError(400, 'INVALID_ID', 'Invalid YouTube video ID.', false);
-      }
-
-      const categories = parseCategoriesQuery(req.query.categories);
-      const forceRefresh = req.query.refresh === '1';
-
-      const payload = await sponsorBlockService.getSegments(videoId, categories, { forceRefresh });
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(payload);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  const handleStream = async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const videoId = String(req.params.videoId ?? '').trim();
-      if (!isValidVideoId(videoId)) {
-        throw new AppError(400, 'INVALID_ID', 'Invalid YouTube video ID.', false);
-      }
-
-      const forceRefresh = req.query.refresh === '1';
-      const startSecondsRaw = typeof req.query.t === 'string' ? Number.parseFloat(req.query.t) : 0;
-      const startSeconds = Number.isFinite(startSecondsRaw) && startSecondsRaw > 0 ? startSecondsRaw : 0;
-      const strictSb = req.query.sb === '1';
-
-      if (strictSb) {
-        const categories = parseCategoriesQuery(req.query.categories) ?? ['sponsor', 'selfpromo'];
-        const segResp = await sponsorBlockService.getSegments(videoId, categories);
-        if (segResp.segments.length > 0) {
-          const entry = await sponsorBlockTempService.prepareRemovedTrack(videoId, categories, {
-            forceRefresh,
-          });
-          await proxyTempFileWithRange(req, res, entry);
-          return;
-        }
-      }
-
-      await proxyDirectStream(req, res, {
-        videoId,
-        forceRefresh,
-        startSeconds,
-        config,
-        streamService,
-        runner,
-        fetchFn,
-      });
-    } catch (err) {
-      next(err);
-    }
-  };
-
-  router.head('/stream/:videoId', handleStream);
-  router.get('/stream/:videoId', handleStream);
 
   return router;
 }

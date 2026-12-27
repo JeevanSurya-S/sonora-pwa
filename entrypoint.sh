@@ -16,7 +16,7 @@ cleanup() {
 
 trap 'cleanup; exit 0' TERM INT
 
-if [ "${BGUTIL_DISABLED:-0}" != "1" ] && [ -f /opt/bgutil/build/main.js ]; then
+if [ "${BGUTIL_DISABLED:-1}" != "1" ] && [ -f /opt/bgutil/build/main.js ]; then
   node /opt/bgutil/build/main.js --host 127.0.0.1 --port 4416 &
   POT_PID=$!
   echo "[entrypoint] started bgutil PO token server (pid=$POT_PID) on http://127.0.0.1:4416"

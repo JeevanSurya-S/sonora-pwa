@@ -199,7 +199,7 @@ export interface FeedSettings {
 
 export const DEFAULT_FEED_SETTINGS: FeedSettings = {
   maxAgeHours: 72,
-  excludeShorts: false,
+  excludeShorts: true,
 };
 
 export interface SponsorBlockSettings {
@@ -220,7 +220,6 @@ export interface HealthResponse {
   ytdlpVersion: string | null;
   ffmpeg: boolean;
   ffmpegVersion: string | null;
-  channelCount: number;
   cookiesConfigured: boolean;
   proxyConfigured: boolean;
 }

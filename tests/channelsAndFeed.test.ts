@@ -9,7 +9,6 @@ import { parseChannelInput } from '../src/shared/youtubeUrl.js';
 import { parseYouTubeAtomFeed } from '../server/services/feedService.js';
 import { buildYtDlpBaseArgs } from '../server/services/ytdlpArgs.js';
 import { createCookiesService } from '../server/services/cookiesService.js';
-import { defaultProcessRunner, type ProcessRunner } from '../server/services/processRunner.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -90,165 +89,58 @@ describe('Channels, RSS rolling feed, cookies settings & zero-Google checks', ()
     }
   });
 
-  it('adds, persists, syncs, and removes channels + filters 72h rolling feed with UULF Shorts exclusion & yt-dlp fallback', async () => {
+  it('resolves channels and builds a stateless 72h feed without storing subscriptions', async () => {
     const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-feed-'));
     const recentIso = new Date(Date.now() - 2 * 3_600_000).toISOString();
     const oldIso = new Date(Date.now() - 96 * 3_600_000).toISOString();
-    let rssShouldFail = false;
-    const requestedUrls: string[] = [];
-    const seenHeaders: Array<Record<string, string>> = [];
-
-    const fetchMock = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
-      const urlStr = String(input);
-      requestedUrls.push(urlStr);
-      seenHeaders.push((init?.headers as Record<string, string>) ?? {});
-      if (urlStr.includes('/feeds/videos.xml')) {
-        if (rssShouldFail) return new Response('error', { status: 503 });
-        const xml = makeAtomXml([
-          { id: 'NEWVIDEO001', title: 'Fresh Chill Mix', published: recentIso },
-          { id: 'OLDVIDEO001', title: 'Too Old Episode', published: oldIso },
-          {
-            id: 'SHORTVID001',
-            title: 'Quick Clip #shorts',
-            published: recentIso,
-            href: 'https://www.youtube.com/shorts/SHORTVID001',
-          },
-        ]);
-        return new Response(xml, { status: 200, headers: { 'Content-Type': 'application/atom+xml' } });
+    const fetchMock = vi.fn(async (input: URL | RequestInfo) => {
+      // UULF unavailable here, so Shorts must be filtered from the full feed
+      if (String(input).includes('UULF')) return new Response('', { status: 404 });
+      if (String(input).includes('/feeds/videos.xml')) {
+        return new Response(
+          makeAtomXml([
+            { id: 'NEWVIDEO001', title: 'Fresh Episode', published: recentIso },
+            { id: 'OLDVIDEO001', title: 'Too Old Episode', published: oldIso },
+            { id: 'NODATEVID01', title: 'Undated', published: 'not-a-date' },
+            { id: 'SHORTVID001', title: 'Clip #shorts', published: recentIso },
+          ]),
+          { status: 200 },
+        );
       }
-      return new Response(SAMPLE_HTML, { status: 200, headers: { 'Content-Type': 'text/html' } });
+      return new Response(SAMPLE_HTML, { status: 200 });
     });
+    const config = loadConfig({ DATA_DIR: tmpData, STATIC_DIR: path.join(tmpData, 'none') });
+    const created = createApp({ config, fetchFn: fetchMock as unknown as typeof fetch });
 
-    const runner: ProcessRunner = {
-      run: vi.fn(async () => ({
-        exitCode: 0,
-        stderr: '',
-        stdout: JSON.stringify({
-          id: 'YTDLPFALL01',
-          title: 'Fallback Upload',
-          channel: 'Lofi Girl',
-          duration: 300,
-          timestamp: Math.floor(Date.now() / 1000) - 3600,
-        }),
-      })),
-      spawnStream: vi.fn() as unknown as ProcessRunner['spawnStream'],
-    };
-
-    const config = loadConfig({ DATA_DIR: tmpData, FEED_MAX_AGE_HOURS: '72' });
-    const created = createApp({ config, runner, fetchFn: fetchMock as typeof fetch });
-    cleanups.push(() => {
-      created.cleanup();
-      fs.rmSync(tmpData, { recursive: true, force: true });
-    });
-
-    // POST /api/channels via @handle
-    const addRes = await request(created.app).post('/api/channels').send({ input: '@LofiGirl' });
-    expect(addRes.status).toBe(201);
+    const addRes = await request(created.app).post('/api/channels/resolve').send({ input: '@LofiGirl' });
+    expect(addRes.status).toBe(200);
     expect(addRes.body.channel.channelId).toBe(SAMPLE_UC);
-    expect(addRes.body.channel.title).toBe('Lofi Girl');
-    expect(fs.existsSync(path.join(tmpData, 'channels.json'))).toBe(true);
-    expect(seenHeaders[0]?.Cookie).toBe('CONSENT=YES+');
+    expect(fs.existsSync(path.join(tmpData, 'channels.json'))).toBe(false);
 
-    // Immediately triggered channel feed fetch populates GET /api/feed without waiting for manual refresh
-    await new Promise((r) => setTimeout(r, 30));
-    const immediateFeed = await request(created.app).get('/api/feed?maxAgeHours=72');
-    expect(immediateFeed.status).toBe(200);
-    expect(immediateFeed.body.items.map((i: { videoId: string }) => i.videoId)).toContain('NEWVIDEO001');
+    const feed = await request(created.app).get(`/api/feed?ids=${SAMPLE_UC},junk&maxAgeHours=72`);
+    expect(feed.body.items.map((i: { videoId: string }) => i.videoId)).toEqual(['NEWVIDEO001']);
+    expect(feed.body.channelCount).toBe(1);
 
-    // Refresh feed with Exclude Shorts = true -> should query UULF playlist_id
-    const feedRes = await request(created.app).post('/api/feed/refresh').send({
-      maxAgeHours: 72,
-      excludeShorts: true,
-    });
-    expect(feedRes.status).toBe(200);
-    expect(requestedUrls.some((u) => u.includes(`playlist_id=UULF${SAMPLE_UC.slice(2)}`))).toBe(true);
-    expect(feedRes.body.items.map((i: { videoId: string }) => i.videoId)).toContain('NEWVIDEO001');
-    expect(feedRes.body.items.map((i: { videoId: string }) => i.videoId)).not.toContain('OLDVIDEO001');
+    const calls = fetchMock.mock.calls.length;
+    await request(created.app).get(`/api/feed?ids=${SAMPLE_UC}`);
+    expect(fetchMock.mock.calls.length).toBe(calls); // cached
+    await request(created.app).get(`/api/feed?ids=${SAMPLE_UC}&force=1`);
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(calls);
 
-    // Trigger RSS failure -> falls back to yt-dlp --flat-playlist --playlist-end 15
-    rssShouldFail = true;
-    const fbRes = await request(created.app).post('/api/feed/refresh').send({
-      maxAgeHours: 72,
-      excludeShorts: false,
-    });
-    expect(fbRes.status).toBe(200);
-    expect(fbRes.body.items.map((i: { videoId: string }) => i.videoId)).toContain('YTDLPFALL01');
-    expect(runner.run).toHaveBeenCalledWith(
-      'yt-dlp',
-      expect.arrayContaining(['--flat-playlist', '--playlist-end', '15', '--']),
-      expect.any(Object),
-    );
-
-    // Verify GET /api/feed purges items older than requested maxAgeHours
-    const readRes = await request(created.app).get('/api/feed?maxAgeHours=72');
-    expect(readRes.status).toBe(200);
-    expect(readRes.body.items.every((i: { videoId: string }) => i.videoId !== 'OLDVIDEO001')).toBe(true);
-
-    // DELETE /api/channels/:channelId
-    const delRes = await request(created.app).delete(`/api/channels/${SAMPLE_UC}`);
-    expect(delRes.status).toBe(200);
-    expect(delRes.body.removed).toBe(true);
-    expect(delRes.body.channels).toHaveLength(0);
-
-    // POST /api/channels/sync restores subscriptions from localStorage mirror
-    const syncRes = await request(created.app).post('/api/channels/sync').send({
-      channels: [addRes.body.channel],
-    });
-    expect(syncRes.status).toBe(200);
-    expect(syncRes.body.syncedCount).toBe(1);
-    expect(syncRes.body.channels[0].channelId).toBe(SAMPLE_UC);
+    const empty = await request(created.app).get('/api/feed');
+    expect(empty.body.items).toEqual([]);
   });
 
-  it('does not abort POST /api/channels or POST /api/feed/refresh after express.json() reads the body', async () => {
-    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-no-abort-'));
-    const fetchMock = vi.fn(async () => new Response('blocked', { status: 503 }));
-    const runner: ProcessRunner = {
-      run: vi.fn(async (_cmd: string, _args: string[], opts) => {
-        // Prove the signal is NOT aborted before spawning a real child process
-        expect(opts?.signal?.aborted).toBe(false);
-        const isFeed = (_args ?? []).some((a) => a.includes('/videos'));
-        const payload = isFeed
-          ? {
-              id: 'NOABORT0001',
-              title: 'Live Feed Entry',
-              channel: 'Test Channel',
-              duration: 240,
-              timestamp: Math.floor(Date.now() / 1000) - 600,
-            }
-          : {
-              channel_id: SAMPLE_UC,
-              uploader_id: '@LofiGirl',
-              channel: 'Lofi Girl',
-            };
-        return defaultProcessRunner.run(
-          process.execPath,
-          ['-e', `process.stdout.write(${JSON.stringify(JSON.stringify(payload))});`],
-          { timeoutMs: 5000, signal: opts?.signal },
-        );
-      }),
-      spawnStream: defaultProcessRunner.spawnStream,
-    };
-
-    const config = loadConfig({ DATA_DIR: tmpData, FEED_MAX_AGE_HOURS: '72' });
-    const created = createApp({ config, runner, fetchFn: fetchMock as typeof fetch });
-    cleanups.push(() => {
-      created.cleanup();
-      fs.rmSync(tmpData, { recursive: true, force: true });
-    });
-
-    const addRes = await request(created.app)
-      .post('/api/channels')
-      .set('Content-Type', 'application/json')
-      .send({ input: 'https://www.youtube.com/@LofiGirl' });
-    expect(addRes.status).toBe(201);
-    expect(addRes.body.channel.channelId).toBe(SAMPLE_UC);
-
-    const refreshRes = await request(created.app)
-      .post('/api/feed/refresh')
-      .set('Content-Type', 'application/json')
-      .send({ maxAgeHours: 72, excludeShorts: false });
-    expect(refreshRes.status).toBe(200);
-    expect(refreshRes.body.items.map((i: { videoId: string }) => i.videoId)).toContain('NOABORT0001');
+  it('exposes no public write, cookie, or stream endpoints', async () => {
+    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-closed-'));
+    const config = loadConfig({ DATA_DIR: tmpData, STATIC_DIR: path.join(tmpData, 'none') });
+    const created = createApp({ config });
+    const app = request(created.app);
+    expect((await app.post('/api/settings/cookies').send({ cookies: 'x' })).status).toBe(404);
+    expect((await app.delete('/api/settings/cookies')).status).toBe(404);
+    expect((await app.post('/api/channels/sync').send({ channels: [] })).status).toBe(404);
+    expect((await app.delete(`/api/channels/${SAMPLE_UC}`)).status).toBe(404);
+    expect((await app.get('/api/stream/dQw4w9WgXcQ')).status).toBe(404);
   });
 
   it('decodes YTDLP_COOKIES_B64 to a 0600 file and wires into buildYtDlpBaseArgs without leaking secrets', () => {
@@ -278,39 +170,6 @@ describe('Channels, RSS rolling feed, cookies settings & zero-Google checks', ()
     expect(args).toContain('--cookies');
     expect(args).toContain(b64Path);
     expect(args).not.toContain('youtube:player_client=tv_embedded,web_safari,ios,mweb');
-  });
-
-  it('saves/clears cookies.txt via API without echoing secrets and wires into buildYtDlpBaseArgs', async () => {
-    const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'sonora-cookies-'));
-    const config = loadConfig({ DATA_DIR: tmpData });
-    const created = createApp({ config });
-    cleanups.push(() => {
-      created.cleanup();
-      fs.rmSync(tmpData, { recursive: true, force: true });
-    });
-
-    const saveRes = await request(created.app)
-      .post('/api/settings/cookies')
-      .send({ cookies: '.youtube.com\tTRUE\t/\tTRUE\t0\tTEST_COOKIE\tsupersecret123' });
-    expect(saveRes.status).toBe(200);
-    expect(saveRes.body.configured).toBe(true);
-    expect(saveRes.body.source).toBe('data-file');
-    expect(saveRes.body.lineCount).toBe(1);
-    expect(JSON.stringify(saveRes.body)).not.toContain('supersecret123');
-
-    const getRes = await request(created.app).get('/api/settings/cookies');
-    expect(getRes.body.configured).toBe(true);
-    expect(JSON.stringify(getRes.body)).not.toContain('supersecret123');
-
-    const cookiesSvc = createCookiesService(config);
-    const args = buildYtDlpBaseArgs(config, cookiesSvc);
-    expect(args).toContain('--cookies');
-    expect(args).toContain(path.join(tmpData, 'cookies.txt'));
-    expect(args).toContain('-4');
-    expect(args).toContain('--sleep-requests');
-
-    const delRes = await request(created.app).delete('/api/settings/cookies');
-    expect(delRes.body.configured).toBe(false);
   });
 
   it('parses Atom XML accurately including Shorts flag', () => {

@@ -1,5 +1,6 @@
-import { Check, ListEnd, ListStart, Play, Plus, Radio, RefreshCw } from 'lucide-react';
-import type { ChannelSubscription, FeedError, FeedItem, FeedSettings, Track } from '../shared/types.ts';
+import { Check, Plus, Radio, RefreshCw } from 'lucide-react';
+import type { ChannelSubscription, FeedError, FeedItem, FeedSettings } from '../shared/types.ts';
+import { listenUrl } from '../lib/listen.ts';
 import { formatDuration, formatPublishedAt } from '../shared/format.ts';
 
 interface FeedViewProps {
@@ -8,18 +9,13 @@ interface FeedViewProps {
   selectedChannelId: string | null;
   onSelectChannel: (channelId: string | null) => void;
   heardIds: Set<string>;
-  currentVideoId: string | null;
-  isPlaying: boolean;
   isRefreshing: boolean;
   lastRefreshedAt: string | null;
   feedSettings: FeedSettings;
   feedErrors: FeedError[];
   onRefresh: () => void;
   onToggleExcludeShorts: () => void;
-  onPlayAllUnheard: (unheardItems: FeedItem[]) => void;
-  onPlay: (track: Track) => void;
-  onPlayNext: (track: Track) => void;
-  onAddToQueue: (track: Track) => void;
+  onListen: (videoId: string) => void;
   onToggleHeard: (videoId: string) => void;
   onGoToChannels: () => void;
 }
@@ -31,18 +27,13 @@ export function FeedView(props: FeedViewProps) {
     selectedChannelId,
     onSelectChannel,
     heardIds,
-    currentVideoId,
-    isPlaying,
     isRefreshing,
     lastRefreshedAt,
     feedSettings,
     feedErrors,
     onRefresh,
     onToggleExcludeShorts,
-    onPlayAllUnheard,
-    onPlay,
-    onPlayNext,
-    onAddToQueue,
+    onListen,
     onToggleHeard,
     onGoToChannels,
   } = props;
@@ -84,16 +75,6 @@ export function FeedView(props: FeedViewProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="feed-toolbar">
-        <button
-          id="btn-play-all-unheard"
-          type="button"
-          className="btn-primary"
-          disabled={unheardItems.length === 0}
-          onClick={() => onPlayAllUnheard(unheardItems)}
-        >
-          <Play size={15} fill="currentColor" />
-          <span>Play All Unheard ({unheardItems.length})</span>
-        </button>
         <button
           id="btn-feed-refresh"
           type="button"
@@ -168,20 +149,21 @@ export function FeedView(props: FeedViewProps) {
       ) : (
         <ul className="track-list" role="list">
           {visibleItems.map((item) => {
-            const isActive = currentVideoId === item.videoId;
             const isHeard = heardIds.has(item.videoId);
             const age = formatPublishedAt(item.publishedAt);
 
             return (
               <li
                 key={item.videoId}
-                className={`track-row ${isActive ? 'is-active' : ''} ${isHeard && !isActive ? 'is-heard' : ''}`}
+                className={`track-row ${isHeard ? 'is-heard' : ''}`}
               >
-                <button
-                  type="button"
+                <a
                   className="track-main-tap"
-                  onClick={() => onPlay(item)}
-                  aria-label={`Play ${item.title} by ${item.channel}`}
+                  href={listenUrl(item.videoId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => onListen(item.videoId)}
+                  aria-label={`Listen to ${item.title} by ${item.channel}`}
                 >
                   <div className="track-thumb-wrap">
                     <img
@@ -191,18 +173,8 @@ export function FeedView(props: FeedViewProps) {
                       loading="lazy"
                       decoding="async"
                     />
-                    {isActive ? (
-                      <div className="track-playing-overlay" aria-hidden="true">
-                        <div className={`eq-bars ${isPlaying ? '' : 'paused'}`}>
-                          <span className="eq-bar" />
-                          <span className="eq-bar" />
-                          <span className="eq-bar" />
-                        </div>
-                      </div>
-                    ) : (
-                      item.duration > 0 && (
-                        <span className="track-duration tabular">{formatDuration(item.duration)}</span>
-                      )
+                    {item.duration > 0 && (
+                      <span className="track-duration tabular">{formatDuration(item.duration)}</span>
                     )}
                   </div>
                   <div className="track-info">
@@ -215,7 +187,7 @@ export function FeedView(props: FeedViewProps) {
                     <p className="track-title">{item.title}</p>
                     <span className="track-meta">{item.channel}</span>
                   </div>
-                </button>
+                </a>
 
                 <div className="track-actions">
                   <button
@@ -226,24 +198,6 @@ export function FeedView(props: FeedViewProps) {
                     onClick={() => onToggleHeard(item.videoId)}
                   >
                     <Check size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn compact"
-                    title="Play Next"
-                    aria-label={`Play ${item.title} next`}
-                    onClick={() => onPlayNext(item)}
-                  >
-                    <ListStart size={17} />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn compact"
-                    title="Add to Queue"
-                    aria-label={`Add ${item.title} to queue`}
-                    onClick={() => onAddToQueue(item)}
-                  >
-                    <ListEnd size={17} />
                   </button>
                 </div>
               </li>

@@ -1,5 +1,12 @@
 import { AlertCircle, CheckCircle2, X } from 'lucide-react';
-import type { ToastMessage } from '../hooks/useAudioEngine.ts';
+
+export interface ToastMessage {
+  id: string;
+  kind: 'error' | 'info';
+  text: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}
 
 interface ToastStackProps {
   toasts: ToastMessage[];

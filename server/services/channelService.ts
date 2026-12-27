@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import type { AppConfig } from '../config.js';
 import type { ChannelSubscription } from '../../src/shared/types.js';
 import { isValidChannelId, parseChannelInput } from '../../src/shared/youtubeUrl.js';
@@ -8,14 +6,11 @@ import type { ProcessRunner } from './processRunner.js';
 import type { CookiesService } from './cookiesService.js';
 import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 
+/** Stateless: the phone keeps the subscription list; the server only looks channels up. */
 export interface ChannelService {
-  listChannels(): ChannelSubscription[];
-  addChannel(input: string, signal?: AbortSignal): Promise<ChannelSubscription>;
-  syncChannels(incoming: unknown[]): ChannelSubscription[];
-  removeChannel(channelId: string): { removed: boolean; channelId: string; channels: ChannelSubscription[] };
+  resolveChannel(input: string, signal?: AbortSignal): Promise<ChannelSubscription>;
 }
 
-const MAX_CHANNELS = 100;
 const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -75,38 +70,6 @@ export function extractChannelMetaFromHtml(html: string): {
   return { channelId, title, avatar, handle };
 }
 
-function sanitizeChannel(raw: unknown): ChannelSubscription | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Partial<ChannelSubscription>;
-  const channelId = typeof obj.channelId === 'string' ? obj.channelId.trim() : '';
-  if (!isValidChannelId(channelId)) return null;
-
-  const title =
-    typeof obj.title === 'string' && obj.title.trim()
-      ? obj.title.trim().slice(0, 140)
-      : channelId;
-  const handle =
-    typeof obj.handle === 'string' && obj.handle.trim().startsWith('@')
-      ? obj.handle.trim().slice(0, 50)
-      : null;
-  const avatar =
-    typeof obj.avatar === 'string' && /^https?:\/\//i.test(obj.avatar.trim())
-      ? obj.avatar.trim().slice(0, 500)
-      : '';
-  const url =
-    typeof obj.url === 'string' && /^https:\/\/www\.youtube\.com\//i.test(obj.url.trim())
-      ? obj.url.trim()
-      : handle
-        ? `https://www.youtube.com/${handle}`
-        : `https://www.youtube.com/channel/${channelId}`;
-  const addedAt =
-    typeof obj.addedAt === 'string' && !Number.isNaN(Date.parse(obj.addedAt))
-      ? obj.addedAt
-      : new Date().toISOString();
-
-  return { channelId, handle, title, avatar, url, addedAt };
-}
-
 function pickAvatarFromJson(info: Record<string, unknown>): string {
   const thumbs = info.thumbnails;
   if (Array.isArray(thumbs) && thumbs.length > 0) {
@@ -132,36 +95,6 @@ export function createChannelService(
   cookiesService?: CookiesService,
   fetchFn: typeof fetch = fetch,
 ): ChannelService {
-  const filePath = path.join(config.dataDir, 'channels.json');
-  let channels: ChannelSubscription[] = loadFromDisk();
-
-  function loadFromDisk(): ChannelSubscription[] {
-    try {
-      if (!fs.existsSync(filePath)) return [];
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      const seen = new Set<string>();
-      const valid: ChannelSubscription[] = [];
-      for (const item of parsed) {
-        const clean = sanitizeChannel(item);
-        if (clean && !seen.has(clean.channelId)) {
-          seen.add(clean.channelId);
-          valid.push(clean);
-        }
-      }
-      return valid.slice(0, MAX_CHANNELS);
-    } catch {
-      return [];
-    }
-  }
-
-  function saveToDisk() {
-    fs.mkdirSync(config.dataDir, { recursive: true });
-    const tmpPath = `${filePath}.tmp.${Date.now()}`;
-    fs.writeFileSync(tmpPath, `${JSON.stringify(channels, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmpPath, filePath);
-  }
-
   async function fetchChannelPageHtml(url: string, signal?: AbortSignal): Promise<ReturnType<typeof extractChannelMetaFromHtml> | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 7000);
@@ -269,35 +202,8 @@ export function createChannelService(
     };
   }
 
-  function upsert(sub: ChannelSubscription): ChannelSubscription {
-    const existingIdx = channels.findIndex((c) => c.channelId === sub.channelId);
-    if (existingIdx >= 0) {
-      const existing = channels[existingIdx]!;
-      const merged: ChannelSubscription = {
-        ...existing,
-        title: sub.title || existing.title,
-        handle: sub.handle ?? existing.handle,
-        avatar: sub.avatar || existing.avatar,
-        url: sub.url || existing.url,
-      };
-      channels[existingIdx] = merged;
-      saveToDisk();
-      return merged;
-    }
-    if (channels.length >= MAX_CHANNELS) {
-      throw new AppError(400, 'INVALID_CHANNEL', `Maximum of ${MAX_CHANNELS} followed channels reached.`, false);
-    }
-    channels.unshift(sub);
-    saveToDisk();
-    return sub;
-  }
-
   return {
-    listChannels(): ChannelSubscription[] {
-      return [...channels];
-    },
-
-    async addChannel(rawInput: string, signal?: AbortSignal): Promise<ChannelSubscription> {
+    async resolveChannel(rawInput: string, signal?: AbortSignal): Promise<ChannelSubscription> {
       const trimmed = rawInput.trim();
       if (!trimmed) {
         throw new AppError(400, 'INVALID_CHANNEL', 'Enter a YouTube channel URL, @handle, video link, or name.', false);
@@ -308,27 +214,27 @@ export function createChannelService(
       if (parsed.kind === 'channelId') {
         const htmlMeta = await fetchChannelPageHtml(parsed.url, signal);
         if (htmlMeta) {
-          return upsert({
+          return {
             channelId: parsed.channelId,
             handle: htmlMeta.handle,
             title: htmlMeta.title ?? parsed.channelId,
             avatar: htmlMeta.avatar ?? '',
             url: htmlMeta.handle ? `https://www.youtube.com/${htmlMeta.handle}` : parsed.url,
             addedAt: new Date().toISOString(),
-          });
+          };
         }
         try {
           const viaYtDlp = await resolveViaYtDlp(parsed.url, signal);
-          return upsert(viaYtDlp);
+          return viaYtDlp;
         } catch {
-          return upsert({
+          return {
             channelId: parsed.channelId,
             handle: null,
             title: parsed.channelId,
             avatar: '',
             url: parsed.url,
             addedAt: new Date().toISOString(),
-          });
+          };
         }
       }
 
@@ -336,20 +242,20 @@ export function createChannelService(
         const htmlMeta = await fetchChannelPageHtml(parsed.url, signal);
         if (htmlMeta?.channelId && isValidChannelId(htmlMeta.channelId)) {
           const handle = parsed.kind === 'handle' ? parsed.handle : htmlMeta.handle;
-          return upsert({
+          return {
             channelId: htmlMeta.channelId,
             handle,
             title: htmlMeta.title ?? handle ?? htmlMeta.channelId,
             avatar: htmlMeta.avatar ?? '',
             url: handle ? `https://www.youtube.com/${handle}` : `https://www.youtube.com/channel/${htmlMeta.channelId}`,
             addedAt: new Date().toISOString(),
-          });
+          };
         }
         const viaYtDlp = await resolveViaYtDlp(parsed.url, signal);
-        return upsert({
+        return {
           ...viaYtDlp,
           handle: parsed.kind === 'handle' ? parsed.handle : viaYtDlp.handle,
-        });
+        };
       }
 
       if (parsed.kind === 'video') {
@@ -360,7 +266,7 @@ export function createChannelService(
           if (htmlMeta?.avatar) viaYtDlp.avatar = htmlMeta.avatar;
           if (!viaYtDlp.handle && htmlMeta?.handle) viaYtDlp.handle = htmlMeta.handle;
         }
-        return upsert(viaYtDlp);
+        return viaYtDlp;
       }
 
       // Bare channel name query
@@ -372,44 +278,7 @@ export function createChannelService(
         if (htmlMeta?.title) viaSearch.title = htmlMeta.title;
         if (!viaSearch.handle && htmlMeta?.handle) viaSearch.handle = htmlMeta.handle;
       }
-      return upsert(viaSearch);
-    },
-
-    syncChannels(incoming: unknown[]): ChannelSubscription[] {
-      const existingMap = new Map(channels.map((c) => [c.channelId, c]));
-      const next: ChannelSubscription[] = [];
-      const seen = new Set<string>();
-
-      for (const raw of incoming) {
-        const clean = sanitizeChannel(raw);
-        if (!clean || seen.has(clean.channelId)) continue;
-        seen.add(clean.channelId);
-        const existing = existingMap.get(clean.channelId);
-        next.push(existing ?? clean);
-        if (next.length >= MAX_CHANNELS) break;
-      }
-
-      for (const existing of channels) {
-        if (!seen.has(existing.channelId) && next.length < MAX_CHANNELS) {
-          seen.add(existing.channelId);
-          next.push(existing);
-        }
-      }
-
-      channels = next;
-      saveToDisk();
-      return [...channels];
-    },
-
-    removeChannel(channelId: string) {
-      if (!isValidChannelId(channelId)) {
-        throw new AppError(400, 'INVALID_CHANNEL', 'Invalid YouTube channel ID.', false);
-      }
-      const before = channels.length;
-      channels = channels.filter((c) => c.channelId !== channelId);
-      const removed = channels.length !== before;
-      if (removed) saveToDisk();
-      return { removed, channelId, channels: [...channels] };
+      return viaSearch;
     },
   };
 }

@@ -2,7 +2,7 @@ import { Moon, Search, Settings, Sun, X, Link2, ListMusic } from 'lucide-react';
 import { parseYouTubeInput } from '../shared/youtubeUrl.ts';
 import type { ThemePreference } from '../shared/types.ts';
 
-export type AppTab = 'feed' | 'channels' | 'search' | 'queue';
+export type AppTab = 'feed' | 'channels' | 'search';
 
 interface HeaderProps {
   query: string;
@@ -16,10 +16,8 @@ interface HeaderProps {
   onOpenSettings: () => void;
   activeTab: AppTab;
   onTabChange: (tab: AppTab) => void;
-  queueCount: number;
   unheardCount: number;
   channelCount: number;
-  sponsorBlockEnabled: boolean;
 }
 
 export function Header(props: HeaderProps) {
@@ -34,10 +32,8 @@ export function Header(props: HeaderProps) {
     onOpenSettings,
     activeTab,
     onTabChange,
-    queueCount,
     unheardCount,
     channelCount,
-    sponsorBlockEnabled,
   } = props;
 
   const parsed = query.trim() ? parseYouTubeInput(query) : null;
@@ -72,8 +68,8 @@ export function Header(props: HeaderProps) {
           <button
             id="btn-open-settings"
             type="button"
-            className={`icon-btn ${sponsorBlockEnabled ? 'active' : ''}`}
-            aria-label="Open Settings, Feed Window, Cookies, and SponsorBlock preferences"
+            className="icon-btn"
+            aria-label="Open settings"
             onClick={onOpenSettings}
           >
             <Settings size={20} />
@@ -150,7 +146,7 @@ export function Header(props: HeaderProps) {
         </>
       )}
 
-      <nav className="segmented-tabs segmented-tabs-4" aria-label="App sections">
+      <nav className="segmented-tabs" aria-label="App sections">
         <button
           id="tab-feed"
           type="button"
@@ -179,16 +175,6 @@ export function Header(props: HeaderProps) {
           onClick={() => onTabChange('search')}
         >
           Search
-        </button>
-        <button
-          id="tab-queue"
-          type="button"
-          className={`segmented-tab ${activeTab === 'queue' ? 'active' : ''}`}
-          aria-pressed={activeTab === 'queue'}
-          onClick={() => onTabChange('queue')}
-        >
-          Queue
-          {queueCount > 0 && <span className="tab-count tabular">{queueCount}</span>}
         </button>
       </nav>
     </header>

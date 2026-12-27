@@ -266,7 +266,6 @@ describe('/api/search (YouTube HTML newest-first + yt-dlp fallback), /api/playli
     expect(health.status).toBe(200);
     expect(health.body.status).toBe('ok');
     expect('youtubeApiConfigured' in health.body).toBe(false);
-    expect(health.body.channelCount).toBe(0);
     expect(health.body.cookiesConfigured).toBe(false);
 
     const spaRes = await request(created.app).get('/listen/some-deep-link');
