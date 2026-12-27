@@ -35,6 +35,7 @@ export interface AudioEngineInput {
   onAdvanceNext: (fromEnded: boolean) => QueueItem | null;
   onAdvancePrev: () => QueueItem | null;
   onSavePosition: (seconds: number) => void;
+  onMarkHeard?: (videoId: string) => void;
   onPushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   initialPosition: number;
 }
@@ -73,6 +74,7 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
     onAdvanceNext,
     onAdvancePrev,
     onSavePosition,
+    onMarkHeard,
     onPushToast,
     initialPosition,
   } = input;
@@ -100,6 +102,7 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
   const onAdvancePrevRef = useRef(onAdvancePrev);
   const onConsumeSleepRef = useRef(onConsumeSleepEndOfTrack);
   const onSavePositionRef = useRef(onSavePosition);
+  const onMarkHeardRef = useRef(onMarkHeard);
   const onPushToastRef = useRef(onPushToast);
 
   const lastQueueIdRef = useRef<string | null>(null);
@@ -114,6 +117,9 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
   const bypassedUuidsRef = useRef<Set<string>>(new Set());
   const activeStreamUrlRef = useRef<string>('');
   const strictKeyRef = useRef<string>('');
+  const heardSecondsRef = useRef(0);
+  const heardMarkedForQueueIdRef = useRef<string | null>(null);
+  const lastHeardTickPosRef = useRef(0);
 
   currentTrackRef.current = currentTrack;
   playbackRateRef.current = playbackRate;
@@ -125,6 +131,7 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
   onAdvancePrevRef.current = onAdvancePrev;
   onConsumeSleepRef.current = onConsumeSleepEndOfTrack;
   onSavePositionRef.current = onSavePosition;
+  onMarkHeardRef.current = onMarkHeard;
   onPushToastRef.current = onPushToast;
 
   const clearRecoveryTimer = () => {
@@ -350,6 +357,9 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
     recoveryAttemptsRef.current = 0;
     lastSkippedUuidRef.current = null;
     bypassedUuidsRef.current.clear();
+    heardSecondsRef.current = 0;
+    heardMarkedForQueueIdRef.current = null;
+    lastHeardTickPosRef.current = isInitialMountRestore ? initialPosition : 0;
     setDuration(currentTrack.duration);
     setCurrentTime(isInitialMountRestore ? initialPosition : 0);
     setBufferedEnd(0);
@@ -435,6 +445,21 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
         lastProgressPosRef.current = t;
         lastProgressWallRef.current = Date.now();
       }
+      // Track real accumulated playback time (seeks > 3s are ignored so jumping ahead doesn't falsely mark Heard)
+      if (shouldPlayRef.current && currentTrackRef.current) {
+        const delta = t - lastHeardTickPosRef.current;
+        if (delta > 0 && delta < 3) {
+          heardSecondsRef.current += delta;
+        }
+        lastHeardTickPosRef.current = t;
+        if (
+          heardSecondsRef.current >= 15 &&
+          heardMarkedForQueueIdRef.current !== currentTrackRef.current.queueId
+        ) {
+          heardMarkedForQueueIdRef.current = currentTrackRef.current.queueId;
+          onMarkHeardRef.current?.(currentTrackRef.current.videoId);
+        }
+      }
       lastGoodPositionRef.current = t;
       setCurrentTime(t);
       if (d > 0) setDuration(d);
@@ -497,6 +522,7 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
       setCurrentTime(t);
       lastProgressWallRef.current = Date.now();
       lastProgressPosRef.current = t;
+      lastHeardTickPosRef.current = t;
       updatePositionState({
         duration: Number.isFinite(audio.duration) ? audio.duration : currentTrackRef.current?.duration ?? 0,
         position: t,
@@ -513,6 +539,10 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
     };
 
     const handleEnded = () => {
+      if (currentTrackRef.current) {
+        onMarkHeardRef.current?.(currentTrackRef.current.videoId);
+      }
+
       if (sleepEndRef.current) {
         onConsumeSleepRef.current();
         shouldPlayRef.current = false;
@@ -539,6 +569,9 @@ export function useAudioEngine(input: AudioEngineInput): AudioEngineState {
       recoveryAttemptsRef.current = 0;
       lastSkippedUuidRef.current = null;
       bypassedUuidsRef.current.clear();
+      heardSecondsRef.current = 0;
+      heardMarkedForQueueIdRef.current = null;
+      lastHeardTickPosRef.current = 0;
       lastGoodPositionRef.current = 0;
       pendingResumeTimeRef.current = null;
       setCurrentTime(0);

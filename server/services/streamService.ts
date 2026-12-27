@@ -2,7 +2,8 @@ import type { AppConfig } from '../config.js';
 import { isValidVideoId } from '../../src/shared/youtubeUrl.js';
 import { AppError, classifyYtDlpError } from '../utils/errors.js';
 import type { ProcessRunner } from './processRunner.js';
-import { buildYtDlpBaseArgs } from './searchService.js';
+import type { CookiesService } from './cookiesService.js';
+import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 
 export interface ResolvedStream {
   videoId: string;
@@ -106,9 +107,13 @@ function sanitizeUpstreamHeaders(raw?: Record<string, string>): Record<string, s
   return headers;
 }
 
-const MAX_CACHE_ENTRIES = 200;
+const MAX_CACHE_ENTRIES = 100;
 
-export function createStreamService(config: AppConfig, runner: ProcessRunner): StreamService {
+export function createStreamService(
+  config: AppConfig,
+  runner: ProcessRunner,
+  cookiesService?: CookiesService,
+): StreamService {
   const cache = new Map<string, ResolvedStream>();
   const inflight = new Map<string, Promise<ResolvedStream>>();
 
@@ -148,7 +153,7 @@ export function createStreamService(config: AppConfig, runner: ProcessRunner): S
 
       const job = (async (): Promise<ResolvedStream> => {
         const args = [
-          ...buildYtDlpBaseArgs(config),
+          ...buildYtDlpBaseArgs(config, cookiesService),
           '--no-playlist',
           '--dump-single-json',
           '--no-warnings',

@@ -1322,3 +1322,157 @@
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+/* 4-Tab Bar & Feed/Channels Extensions */
+.segmented-tabs-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.segmented-tabs-4 .segmented-tab {
+  font-size: 0.78rem;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.feed-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.feed-toolbar .btn-primary {
+  flex: 1;
+}
+
+.feed-refresh-btn {
+  flex: 0 0 auto;
+  padding: 0 14px;
+}
+
+.h-chips-scroll {
+  display: flex;
+  gap: 7px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.h-chips-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.compact-chip {
+  min-height: 32px;
+  padding: 0 11px;
+  font-size: 0.76rem;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.chip-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.chip-label-trunc {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.feed-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.status-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  line-height: 1.35;
+}
+
+.status-badge.new {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.status-badge.heard {
+  background: var(--bg-input);
+  color: var(--ink-tertiary);
+}
+
+.track-age {
+  font-size: 0.7rem;
+  color: var(--ink-tertiary);
+}
+
+.track-row.is-heard {
+  opacity: 0.74;
+}
+
+.feed-warn-note {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.channel-add-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+}
+
+.channel-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-elevated);
+}
+
+.channel-avatar.placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.cookies-textarea {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  padding: 9px 11px;
+  resize: vertical;
+  min-height: 68px;
+}
+
+.cookies-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+

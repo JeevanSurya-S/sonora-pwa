@@ -1,5 +1,5 @@
 # Multi-stage Dockerfile bundling Node.js 22, yt-dlp[default] (with EJS JS solver), and ffmpeg.
-# Use Node.js 22 runtime inside yt-dlp via --js-runtimes node (no separate Deno install needed).
+# Hardened for Railway $1/mo free-credit efficiency (low heap cap, zero persistent volume required).
 
 FROM node:22-slim AS builder
 WORKDIR /app
@@ -19,9 +19,14 @@ WORKDIR /app
 
 ENV NODE_ENV=production \
     PORT=3000 \
+    NODE_OPTIONS=--max-old-space-size=256 \
+    DATA_DIR=/app/data \
     YTDLP_PATH=/usr/local/bin/yt-dlp \
     FFMPEG_PATH=/usr/bin/ffmpeg \
     YTDLP_JS_RUNTIME=node \
+    YTDLP_PLAYER_CLIENTS=tv_embedded,web_safari,ios,mweb \
+    FEED_MAX_AGE_HOURS=72 \
+    FEED_POLL_INTERVAL_MS=300000 \
     SPONSORBLOCK_TMP_DIR=/tmp/sonora-sb-tmp
 
 # Install ffmpeg, Python venv support, and yt-dlp[default] (includes yt-dlp-ejs challenge solver)
@@ -35,8 +40,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && python3 -m venv /opt/ytdlp-venv \
     && /opt/ytdlp-venv/bin/pip install --no-cache-dir -U pip "yt-dlp[default]" \
     && ln -s /opt/ytdlp-venv/bin/yt-dlp /usr/local/bin/yt-dlp \
-    && mkdir -p /tmp/sonora-sb-tmp \
-    && chown -R node:node /tmp/sonora-sb-tmp
+    && mkdir -p /app/data /tmp/sonora-sb-tmp \
+    && chown -R node:node /app/data /tmp/sonora-sb-tmp
 
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

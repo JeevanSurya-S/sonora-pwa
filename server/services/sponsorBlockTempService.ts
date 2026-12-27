@@ -6,7 +6,8 @@ import type { SponsorBlockCategory } from '../../src/shared/types.js';
 import { isValidVideoId } from '../../src/shared/youtubeUrl.js';
 import { AppError, classifyYtDlpError } from '../utils/errors.js';
 import type { ProcessRunner } from './processRunner.js';
-import { buildYtDlpBaseArgs } from './searchService.js';
+import type { CookiesService } from './cookiesService.js';
+import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 import { sanitizeCategories } from './sponsorBlockService.js';
 
 export interface TempAudioEntry {
@@ -35,6 +36,7 @@ export interface SponsorBlockTempService {
 export function createSponsorBlockTempService(
   config: AppConfig,
   runner: ProcessRunner,
+  cookiesService?: CookiesService,
 ): SponsorBlockTempService {
   const entries = new Map<string, TempAudioEntry>();
   const inflight = new Map<string, Promise<TempAudioEntry>>();
@@ -182,7 +184,7 @@ export function createSponsorBlockTempService(
         const finalPath = path.join(config.sponsorBlockTmpDir, `${key}.m4a`);
 
         const args = [
-          ...buildYtDlpBaseArgs(config),
+          ...buildYtDlpBaseArgs(config, cookiesService),
           '--no-playlist',
           '--no-warnings',
           '--no-part',

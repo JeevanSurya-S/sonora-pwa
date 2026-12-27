@@ -1,6 +1,10 @@
 import {
+  DEFAULT_FEED_SETTINGS,
   DEFAULT_SPONSORBLOCK_SETTINGS,
   SPONSORBLOCK_CATEGORIES,
+  type ChannelSubscription,
+  type FeedSettings,
+  type FeedWindowOption,
   type QueueItem,
   type RepeatMode,
   type SponsorBlockCategory,
@@ -21,6 +25,9 @@ export const STORAGE_KEYS = {
   repeat: 'sonora.v1.repeat',
   installBannerDismissed: 'sonora.v1.installBannerDismissed',
   sponsorBlock: 'sonora.v1.sponsorBlock',
+  channels: 'sonora.v1.channels',
+  heardIds: 'sonora.v1.heardIds',
+  feedSettings: 'sonora.v1.feedSettings',
 } as const;
 
 function readJson<T>(key: string, fallback: T): T {
@@ -118,15 +125,66 @@ export function saveRecentSearches(searches: string[]): void {
 export function loadRecentlyPlayed(): Track[] {
   const items = readJson<unknown>(STORAGE_KEYS.recentlyPlayed, []);
   return Array.isArray(items)
-    ? items.filter(
-        (t): t is Track =>
-          Boolean(t && typeof t === 'object' && typeof (t as Track).videoId === 'string'),
-      ).slice(0, 40)
+    ? items
+        .filter(
+          (t): t is Track =>
+            Boolean(t && typeof t === 'object' && typeof (t as Track).videoId === 'string'),
+        )
+        .slice(0, 40)
     : [];
 }
 
 export function saveRecentlyPlayed(tracks: Track[]): void {
   writeJson(STORAGE_KEYS.recentlyPlayed, tracks.slice(0, 40));
+}
+
+export function loadChannelsMirror(): ChannelSubscription[] {
+  const items = readJson<unknown>(STORAGE_KEYS.channels, []);
+  return Array.isArray(items)
+    ? items
+        .filter(
+          (c): c is ChannelSubscription =>
+            Boolean(
+              c &&
+                typeof c === 'object' &&
+                typeof (c as ChannelSubscription).channelId === 'string' &&
+                (c as ChannelSubscription).channelId.startsWith('UC'),
+            ),
+        )
+        .slice(0, 100)
+    : [];
+}
+
+export function saveChannelsMirror(channels: ChannelSubscription[]): void {
+  writeJson(STORAGE_KEYS.channels, channels.slice(0, 100));
+}
+
+export function loadHeardIds(): string[] {
+  const items = readJson<unknown>(STORAGE_KEYS.heardIds, []);
+  return Array.isArray(items)
+    ? items.filter((id): id is string => typeof id === 'string' && id.length === 11).slice(0, 500)
+    : [];
+}
+
+export function saveHeardIds(ids: string[]): void {
+  writeJson(STORAGE_KEYS.heardIds, ids.slice(0, 500));
+}
+
+export function loadFeedSettings(): FeedSettings {
+  const raw = readJson<Partial<FeedSettings>>(STORAGE_KEYS.feedSettings, DEFAULT_FEED_SETTINGS);
+  const maxAgeHours: FeedWindowOption =
+    raw.maxAgeHours === 72 || raw.maxAgeHours === 168 || raw.maxAgeHours === 0
+      ? raw.maxAgeHours
+      : DEFAULT_FEED_SETTINGS.maxAgeHours;
+  return {
+    maxAgeHours,
+    excludeShorts:
+      typeof raw.excludeShorts === 'boolean' ? raw.excludeShorts : DEFAULT_FEED_SETTINGS.excludeShorts,
+  };
+}
+
+export function saveFeedSettings(settings: FeedSettings): void {
+  writeJson(STORAGE_KEYS.feedSettings, settings);
 }
 
 export function loadPlaybackRate(): number {

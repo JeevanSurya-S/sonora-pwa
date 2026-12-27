@@ -1,5 +1,9 @@
 import type {
   ApiErrorBody,
+  ChannelsResponse,
+  ChannelSubscription,
+  CookiesStatusResponse,
+  FeedResponse,
   PlaylistResponse,
   SearchResponse,
   SegmentsResponse,
@@ -35,6 +39,102 @@ async function parseError(res: Response): Promise<ClientApiError> {
     code: 'UPSTREAM_ERROR',
     retryable: res.status >= 500 || res.status === 429,
   });
+}
+
+export async function fetchChannels(signal?: AbortSignal): Promise<ChannelSubscription[]> {
+  const res = await fetch('/api/channels', { signal });
+  if (!res.ok) throw await parseError(res);
+  const json = (await res.json()) as ChannelsResponse;
+  return json.channels;
+}
+
+export async function addChannel(input: string): Promise<{ channel: ChannelSubscription; channels: ChannelSubscription[] }> {
+  const res = await fetch('/api/channels', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ input }),
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as { channel: ChannelSubscription; channels: ChannelSubscription[] };
+}
+
+export async function syncChannels(
+  channels: ChannelSubscription[],
+  options: { maxAgeHours?: number; excludeShorts?: boolean } = {},
+): Promise<ChannelSubscription[]> {
+  const res = await fetch('/api/channels/sync', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channels, ...options }),
+  });
+  if (!res.ok) throw await parseError(res);
+  const json = (await res.json()) as ChannelsResponse;
+  return json.channels;
+}
+
+export async function removeChannel(channelId: string): Promise<ChannelSubscription[]> {
+  const res = await fetch(`/api/channels/${encodeURIComponent(channelId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw await parseError(res);
+  const json = (await res.json()) as ChannelsResponse;
+  return json.channels;
+}
+
+export async function fetchFeed(
+  options: { maxAgeHours?: number; excludeShorts?: boolean; channelId?: string; signal?: AbortSignal } = {},
+): Promise<FeedResponse> {
+  const url = new URL('/api/feed', window.location.origin);
+  if (typeof options.maxAgeHours === 'number') {
+    url.searchParams.set('maxAgeHours', String(options.maxAgeHours));
+  }
+  if (typeof options.excludeShorts === 'boolean') {
+    url.searchParams.set('excludeShorts', options.excludeShorts ? '1' : '0');
+  }
+  if (options.channelId) {
+    url.searchParams.set('channelId', options.channelId);
+  }
+  const res = await fetch(url.toString(), { signal: options.signal });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as FeedResponse;
+}
+
+export async function refreshFeed(
+  options: { maxAgeHours?: number; excludeShorts?: boolean; signal?: AbortSignal } = {},
+): Promise<FeedResponse> {
+  const res = await fetch('/api/feed/refresh', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      maxAgeHours: options.maxAgeHours,
+      excludeShorts: options.excludeShorts,
+    }),
+    signal: options.signal,
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as FeedResponse;
+}
+
+export async function fetchCookiesStatus(): Promise<CookiesStatusResponse> {
+  const res = await fetch('/api/settings/cookies');
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as CookiesStatusResponse;
+}
+
+export async function saveCookiesText(cookies: string): Promise<CookiesStatusResponse> {
+  const res = await fetch('/api/settings/cookies', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ cookies }),
+  });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as CookiesStatusResponse;
+}
+
+export async function clearCookiesText(): Promise<CookiesStatusResponse> {
+  const res = await fetch('/api/settings/cookies', { method: 'DELETE' });
+  if (!res.ok) throw await parseError(res);
+  return (await res.json()) as CookiesStatusResponse;
 }
 
 export async function searchTracks(

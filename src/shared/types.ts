@@ -93,10 +93,52 @@ export interface QueueItem extends Track {
   queueId: string;
 }
 
+export interface ChannelSubscription {
+  channelId: string;
+  handle: string | null;
+  title: string;
+  avatar: string;
+  url: string;
+  addedAt: string;
+}
+
+export interface FeedItem extends Track {
+  channelId: string;
+  channelHandle: string | null;
+  channelAvatar: string;
+  isShort?: boolean;
+}
+
+export interface FeedError {
+  channelId: string;
+  title: string;
+  error: string;
+}
+
+export interface FeedResponse {
+  items: FeedItem[];
+  lastRefreshedAt: string | null;
+  polling: boolean;
+  maxAgeHours: number;
+  excludeShorts: boolean;
+  channelCount: number;
+  errors: FeedError[];
+}
+
+export interface ChannelsResponse {
+  channels: ChannelSubscription[];
+}
+
+export interface CookiesStatusResponse {
+  configured: boolean;
+  source: 'env' | 'data-file' | 'none';
+  lineCount: number;
+  updatedAt: string | null;
+}
+
 export interface SearchResponse {
   query: string;
-  source: 'youtube-api' | 'yt-dlp';
-  fallbackUsed: boolean;
+  source: 'yt-dlp';
   items: Track[];
   nextPageToken: string | null;
   hasMore: boolean;
@@ -115,6 +157,8 @@ export interface PlaylistResponse {
 export type ApiErrorCode =
   | 'INVALID_ID'
   | 'INVALID_QUERY'
+  | 'INVALID_CHANNEL'
+  | 'INVALID_COOKIES'
   | 'DRM_PROTECTED'
   | 'PRIVATE_VIDEO'
   | 'UNAVAILABLE'
@@ -142,6 +186,18 @@ export interface SleepTimerState {
   durationMinutes: number | null;
 }
 
+export type FeedWindowOption = 72 | 168 | 0;
+
+export interface FeedSettings {
+  maxAgeHours: FeedWindowOption;
+  excludeShorts: boolean;
+}
+
+export const DEFAULT_FEED_SETTINGS: FeedSettings = {
+  maxAgeHours: 72,
+  excludeShorts: false,
+};
+
 export interface SponsorBlockSettings {
   enabled: boolean;
   categories: SponsorBlockCategory[];
@@ -160,5 +216,7 @@ export interface HealthResponse {
   ytdlpVersion: string | null;
   ffmpeg: boolean;
   ffmpegVersion: string | null;
-  youtubeApiConfigured: boolean;
+  channelCount: number;
+  cookiesConfigured: boolean;
+  proxyConfigured: boolean;
 }

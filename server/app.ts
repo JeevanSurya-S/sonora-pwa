@@ -3,6 +3,9 @@ import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { loadConfig, type AppConfig } from './config.js';
 import { defaultProcessRunner, type ProcessRunner } from './services/processRunner.js';
+import { createCookiesService, type CookiesService } from './services/cookiesService.js';
+import { createChannelService, type ChannelService } from './services/channelService.js';
+import { createFeedService, type FeedService } from './services/feedService.js';
 import { createSearchService, type SearchService } from './services/searchService.js';
 import { createStreamService, type StreamService } from './services/streamService.js';
 import { createSponsorBlockService, type SponsorBlockService } from './services/sponsorBlockService.js';
@@ -16,11 +19,15 @@ import { AppError } from './utils/errors.js';
 export interface AppOverrides {
   config?: AppConfig;
   runner?: ProcessRunner;
+  cookiesService?: CookiesService;
+  channelService?: ChannelService;
+  feedService?: FeedService;
   searchService?: SearchService;
   streamService?: StreamService;
   sponsorBlockService?: SponsorBlockService;
   sponsorBlockTempService?: SponsorBlockTempService;
   fetchFn?: typeof fetch;
+  enablePoller?: boolean;
 }
 
 export interface CreatedApp {
@@ -34,14 +41,22 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
   const runner = overrides.runner ?? defaultProcessRunner;
   const fetchFn = overrides.fetchFn ?? fetch;
 
-  const searchService = overrides.searchService ?? createSearchService(config, runner, fetchFn);
-  const streamService = overrides.streamService ?? createStreamService(config, runner);
+  const cookiesService = overrides.cookiesService ?? createCookiesService(config);
+  const channelService = overrides.channelService ?? createChannelService(config, runner, cookiesService, fetchFn);
+  const feedService = overrides.feedService ?? createFeedService(config, channelService, runner, cookiesService, fetchFn);
+  const searchService = overrides.searchService ?? createSearchService(config, runner, cookiesService);
+  const streamService = overrides.streamService ?? createStreamService(config, runner, cookiesService);
   const sponsorBlockService = overrides.sponsorBlockService ?? createSponsorBlockService(config, fetchFn);
   const sponsorBlockTempService =
-    overrides.sponsorBlockTempService ?? createSponsorBlockTempService(config, runner);
+    overrides.sponsorBlockTempService ?? createSponsorBlockTempService(config, runner, cookiesService);
+
+  if (overrides.enablePoller) {
+    feedService.startPoller();
+  }
 
   const app = express();
   app.disable('x-powered-by');
+  app.use(express.json({ limit: '512kb' }));
 
   // Lightweight security & CORS headers
   app.use((req, res, next) => {
@@ -50,7 +65,8 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
     if (config.allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', config.allowedOrigin);
       res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, X-Stream-Mode, X-Search-Fallback');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, X-Stream-Mode');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -68,6 +84,9 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
       streamService,
       sponsorBlockService,
       sponsorBlockTempService,
+      channelService,
+      feedService,
+      cookiesService,
       fetchFn,
     }),
   );
@@ -104,7 +123,7 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
       }),
     );
 
-    // Express 5-safe SPA fallback middleware (avoids deprecated/invalid GET "*" in path-to-regexp v8)
+    // Express 5-safe SPA fallback middleware
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();
@@ -146,6 +165,7 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
     app,
     config,
     cleanup: () => {
+      feedService.stopPoller();
       sponsorBlockTempService.dispose();
     },
   };

@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Clock, Headphones, History, Radio, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, Headphones, History, Trash2 } from 'lucide-react';
 import type {
+  ChannelSubscription,
+  FeedError,
+  FeedItem,
+  FeedSettings,
   PlaylistResponse,
   QueueItem,
   RepeatMode,
@@ -10,9 +14,23 @@ import type {
   Track,
 } from './shared/types.ts';
 import { parseYouTubeInput } from './shared/youtubeUrl.ts';
-import { ClientApiError, fetchPlaylist, resolveVideoById, searchTracks } from './lib/api.ts';
 import {
+  addChannel,
+  ClientApiError,
+  fetchChannels,
+  fetchFeed,
+  fetchPlaylist,
+  refreshFeed,
+  removeChannel,
+  resolveVideoById,
+  searchTracks,
+  syncChannels,
+} from './lib/api.ts';
+import {
+  loadChannelsMirror,
   loadCurrentIndex,
+  loadFeedSettings,
+  loadHeardIds,
   loadLastPosition,
   loadPlaybackRate,
   loadQueue,
@@ -22,7 +40,10 @@ import {
   loadShuffle,
   loadSponsorBlockSettings,
   loadThemePreference,
+  saveChannelsMirror,
   saveCurrentIndex,
+  saveFeedSettings,
+  saveHeardIds,
   saveLastPosition,
   savePlaybackRate,
   saveQueue,
@@ -45,8 +66,10 @@ import {
 } from './state/queueLogic.ts';
 import { useAudioEngine, type ToastMessage } from './hooks/useAudioEngine.ts';
 import { useInstallPrompt } from './hooks/useInstallPrompt.ts';
-import { Header } from './components/Header.tsx';
+import { Header, type AppTab } from './components/Header.tsx';
 import { InstallBanner } from './components/InstallBanner.tsx';
+import { FeedView } from './components/FeedView.tsx';
+import { ChannelsView } from './components/ChannelsView.tsx';
 import { PlaylistBanner } from './components/PlaylistBanner.tsx';
 import { TrackList } from './components/TrackList.tsx';
 import { QueuePanel } from './components/QueuePanel.tsx';
@@ -73,17 +96,27 @@ export function App() {
     resolveEffectiveTheme(loadThemePreference()),
   );
 
-  // Navigation & Sheets
-  const [activeTab, setActiveTab] = useState<'search' | 'history' | 'queue'>('search');
+  // Navigation & Sheets — Feed is default tab
+  const [activeTab, setActiveTab] = useState<AppTab>('feed');
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [sleepSheetOpen, setSleepSheetOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
+  // Channels & Feed state (mirrored in localStorage for sleep/redeploy resilience)
+  const [channels, setChannels] = useState<ChannelSubscription[]>(() => loadChannelsMirror());
+  const [isAddingChannel, setIsAddingChannel] = useState(false);
+  const [feedItems, setFeedItems] = useState<FeedItem[]>([]);
+  const [feedErrors, setFeedErrors] = useState<FeedError[]>([]);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
+  const [isRefreshingFeed, setIsRefreshingFeed] = useState(false);
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [feedSettings, setFeedSettings] = useState<FeedSettings>(() => loadFeedSettings());
+  const [heardIdList, setHeardIdList] = useState<string[]>(() => loadHeardIds());
+  const heardIds = useMemo(() => new Set(heardIdList), [heardIdList]);
+
   // Search state
   const [query, setQuery] = useState('');
   const [activeQuery, setActiveQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<'youtube-api' | 'yt-dlp' | null>(null);
-  const [searchFallback, setSearchFallback] = useState(false);
   const [results, setResults] = useState<Track[]>([]);
   const [nextPageToken, setNextPageToken] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -121,20 +154,29 @@ export function App() {
 
   const installPrompt = useInstallPrompt();
 
-  // Keep refs for synchronous ended/next/prev callbacks inside useAudioEngine
+  // Refs for synchronous ended/next/prev/wake callbacks
   const queueRef = useRef(queue);
   const currentIndexRef = useRef(currentIndex);
   const repeatRef = useRef(repeat);
   const shuffleRef = useRef(shuffle);
   const shuffleOrderRef = useRef(shuffleOrder);
+  const channelsRef = useRef(channels);
+  const feedSettingsRef = useRef(feedSettings);
   queueRef.current = queue;
   currentIndexRef.current = currentIndex;
   repeatRef.current = repeat;
   shuffleRef.current = shuffle;
   shuffleOrderRef.current = shuffleOrder;
+  channelsRef.current = channels;
+  feedSettingsRef.current = feedSettings;
 
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] ?? null : null;
+
+  const unheardCount = useMemo(
+    () => feedItems.filter((item) => !heardIds.has(item.videoId)).length,
+    [feedItems, heardIds],
+  );
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     toastCounterRef.current += 1;
@@ -157,6 +199,139 @@ export function App() {
       return next;
     });
   }, []);
+
+  const markHeard = useCallback((videoId: string) => {
+    setHeardIdList((prev) => {
+      if (prev.includes(videoId)) return prev;
+      const next = [videoId, ...prev].slice(0, 500);
+      saveHeardIds(next);
+      return next;
+    });
+  }, []);
+
+  const toggleHeard = useCallback((videoId: string) => {
+    setHeardIdList((prev) => {
+      const next = prev.includes(videoId)
+        ? prev.filter((id) => id !== videoId)
+        : [videoId, ...prev].slice(0, 500);
+      saveHeardIds(next);
+      return next;
+    });
+  }, []);
+
+  // Reconcile server channels with localStorage mirror + refresh feed
+  const hydrateAndSyncChannels = useCallback(async (forceFeedRefresh = false) => {
+    const fsSettings = feedSettingsRef.current;
+    try {
+      let serverChannels = await fetchChannels();
+      const localMirror = loadChannelsMirror();
+      if (serverChannels.length === 0 && localMirror.length > 0) {
+        serverChannels = await syncChannels(localMirror, {
+          maxAgeHours: fsSettings.maxAgeHours,
+          excludeShorts: fsSettings.excludeShorts,
+        });
+      }
+      setChannels(serverChannels);
+      saveChannelsMirror(serverChannels);
+
+      if (serverChannels.length > 0) {
+        if (forceFeedRefresh) {
+          setIsRefreshingFeed(true);
+          try {
+            const refreshed = await refreshFeed({
+              maxAgeHours: fsSettings.maxAgeHours,
+              excludeShorts: fsSettings.excludeShorts,
+            });
+            setFeedItems(refreshed.items);
+            setLastRefreshedAt(refreshed.lastRefreshedAt);
+            setFeedErrors(refreshed.errors);
+          } finally {
+            setIsRefreshingFeed(false);
+          }
+        } else {
+          const feed = await fetchFeed({
+            maxAgeHours: fsSettings.maxAgeHours,
+            excludeShorts: fsSettings.excludeShorts,
+          });
+          setFeedItems(feed.items);
+          setLastRefreshedAt(feed.lastRefreshedAt);
+          setFeedErrors(feed.errors);
+          if (feed.items.length === 0 && !feed.lastRefreshedAt) {
+            setIsRefreshingFeed(true);
+            try {
+              const refreshed = await refreshFeed({
+                maxAgeHours: fsSettings.maxAgeHours,
+                excludeShorts: fsSettings.excludeShorts,
+              });
+              setFeedItems(refreshed.items);
+              setLastRefreshedAt(refreshed.lastRefreshedAt);
+              setFeedErrors(refreshed.errors);
+            } finally {
+              setIsRefreshingFeed(false);
+            }
+          }
+        }
+      } else {
+        setFeedItems([]);
+      }
+    } catch {
+      // Keep localStorage mirror intact if temporarily offline
+    }
+  }, []);
+
+  const handleManualFeedRefresh = useCallback(async () => {
+    if (isRefreshingFeed) return;
+    setIsRefreshingFeed(true);
+    try {
+      const feed = await refreshFeed({
+        maxAgeHours: feedSettingsRef.current.maxAgeHours,
+        excludeShorts: feedSettingsRef.current.excludeShorts,
+      });
+      setFeedItems(feed.items);
+      setLastRefreshedAt(feed.lastRefreshedAt);
+      setFeedErrors(feed.errors);
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        text: err instanceof ClientApiError ? err.message : 'Failed to refresh feed.',
+      });
+    } finally {
+      setIsRefreshingFeed(false);
+    }
+  }, [isRefreshingFeed, pushToast]);
+
+  // Startup hydrate + visibilitychange wake sync/refresh
+  useEffect(() => {
+    void hydrateAndSyncChannels(false);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void hydrateAndSyncChannels(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [hydrateAndSyncChannels]);
+
+  // Re-fetch feed when rolling window or excludeShorts changes
+  const firstFeedSettingRef = useRef(true);
+  useEffect(() => {
+    saveFeedSettings(feedSettings);
+    if (firstFeedSettingRef.current) {
+      firstFeedSettingRef.current = false;
+      return;
+    }
+    if (channelsRef.current.length === 0) return;
+    void refreshFeed({
+      maxAgeHours: feedSettings.maxAgeHours,
+      excludeShorts: feedSettings.excludeShorts,
+    })
+      .then((feed) => {
+        setFeedItems(feed.items);
+        setLastRefreshedAt(feed.lastRefreshedAt);
+        setFeedErrors(feed.errors);
+      })
+      .catch(() => {});
+  }, [feedSettings]);
 
   // Theme application
   useEffect(() => {
@@ -182,7 +357,6 @@ export function App() {
   useEffect(() => saveRepeat(repeat), [repeat]);
   useEffect(() => saveSponsorBlockSettings(sponsorBlock), [sponsorBlock]);
 
-  // Rebuild shuffle order when queue length changes and shuffle is enabled
   useEffect(() => {
     if (shuffle && queue.length > 0 && shuffleOrder.length !== queue.length) {
       setShuffleOrder(buildShuffleOrder(queue.length, currentIndex));
@@ -246,6 +420,7 @@ export function App() {
     onAdvanceNext: advanceNext,
     onAdvancePrev: advancePrev,
     onSavePosition: saveLastPosition,
+    onMarkHeard: markHeard,
     onPushToast: pushToast,
     initialPosition,
   });
@@ -276,6 +451,51 @@ export function App() {
     };
   }, [sleepTimer, audio.stopForSleepTimer]);
 
+  const handleAddChannel = async (input: string): Promise<boolean> => {
+    setIsAddingChannel(true);
+    try {
+      const res = await addChannel(input);
+      setChannels(res.channels);
+      saveChannelsMirror(res.channels);
+      pushToast({ kind: 'info', text: `Following ${res.channel.title}.` });
+      void refreshFeed({
+        maxAgeHours: feedSettingsRef.current.maxAgeHours,
+        excludeShorts: feedSettingsRef.current.excludeShorts,
+      })
+        .then((feed) => {
+          setFeedItems(feed.items);
+          setLastRefreshedAt(feed.lastRefreshedAt);
+          setFeedErrors(feed.errors);
+        })
+        .catch(() => {});
+      return true;
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        text: err instanceof ClientApiError ? err.message : 'Could not follow channel.',
+      });
+      return false;
+    } finally {
+      setIsAddingChannel(false);
+    }
+  };
+
+  const handleRemoveChannel = async (channelId: string) => {
+    try {
+      const next = await removeChannel(channelId);
+      setChannels(next);
+      saveChannelsMirror(next);
+      setFeedItems((prev) => prev.filter((item) => item.channelId !== channelId));
+      if (selectedChannelId === channelId) setSelectedChannelId(null);
+      pushToast({ kind: 'info', text: 'Channel unfollowed.' });
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        text: err instanceof ClientApiError ? err.message : 'Failed to unfollow channel.',
+      });
+    }
+  };
+
   const recordRecentSearch = (term: string) => {
     const cleaned = term.trim();
     if (!cleaned) return;
@@ -303,8 +523,6 @@ export function App() {
         setActiveQuery(pl.title);
         setHasMore(false);
         setNextPageToken(null);
-        setSearchSource('yt-dlp');
-        setSearchFallback(false);
         pushToast({ kind: 'info', text: `Loaded ${pl.items.length} tracks from playlist.` });
       } catch (err) {
         pushToast({
@@ -326,7 +544,6 @@ export function App() {
         setActiveQuery(track.title);
         setHasMore(false);
         setNextPageToken(null);
-        setSearchSource(null);
         playTrackNow(track);
         if (parsed.playlistId) {
           fetchPlaylist(parsed.playlistId)
@@ -353,8 +570,6 @@ export function App() {
       setResults(resp.items);
       setNextPageToken(resp.nextPageToken);
       setHasMore(resp.hasMore);
-      setSearchSource(resp.source);
-      setSearchFallback(resp.fallbackUsed);
     } catch (err) {
       pushToast({
         kind: 'error',
@@ -401,6 +616,16 @@ export function App() {
     setQueue(nextQueue);
     setCurrentIndex(insertAt);
     recordRecentlyPlayed(track);
+  };
+
+  const handlePlayAllUnheard = (unheard: FeedItem[]) => {
+    if (unheard.length === 0) return;
+    const nextQueue = unheard.map(createQueueItem);
+    setQueue(nextQueue);
+    setCurrentIndex(0);
+    setShuffleOrder(shuffle ? buildShuffleOrder(nextQueue.length, 0) : []);
+    recordRecentlyPlayed(unheard[0]!);
+    pushToast({ kind: 'info', text: `Playing ${nextQueue.length} unheard item${nextQueue.length === 1 ? '' : 's'}.` });
   };
 
   const handlePlayNext = (track: Track) => {
@@ -484,7 +709,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Single persistent native HTML5 <audio> element — NEVER unmounted, NO <video>, NO AudioContext */}
+      {/* Single persistent native HTML5 <audio> element */}
       <audio
         ref={audio.audioRef}
         id="sonora-audio-engine"
@@ -514,12 +739,52 @@ export function App() {
         activeTab={activeTab}
         onTabChange={setActiveTab}
         queueCount={queue.length}
-        historyCount={recentlyPlayed.length}
+        unheardCount={unheardCount}
+        channelCount={channels.length}
         sponsorBlockEnabled={sponsorBlock.enabled}
       />
 
       <main className={`app-main ${currentTrack ? '' : 'no-player'}`}>
         {installPrompt.showBanner && <InstallBanner onDismiss={installPrompt.dismiss} />}
+
+        {activeTab === 'feed' && (
+          <FeedView
+            items={feedItems}
+            channels={channels}
+            selectedChannelId={selectedChannelId}
+            onSelectChannel={setSelectedChannelId}
+            heardIds={heardIds}
+            currentVideoId={currentTrack?.videoId ?? null}
+            isPlaying={audio.isPlaying}
+            isRefreshing={isRefreshingFeed}
+            lastRefreshedAt={lastRefreshedAt}
+            feedSettings={feedSettings}
+            feedErrors={feedErrors}
+            onRefresh={() => void handleManualFeedRefresh()}
+            onToggleExcludeShorts={() =>
+              setFeedSettings((prev) => ({ ...prev, excludeShorts: !prev.excludeShorts }))
+            }
+            onPlayAllUnheard={handlePlayAllUnheard}
+            onPlay={playTrackNow}
+            onPlayNext={handlePlayNext}
+            onAddToQueue={handleAddToQueue}
+            onToggleHeard={toggleHeard}
+            onGoToChannels={() => setActiveTab('channels')}
+          />
+        )}
+
+        {activeTab === 'channels' && (
+          <ChannelsView
+            channels={channels}
+            isAdding={isAddingChannel}
+            onAddChannel={handleAddChannel}
+            onRemoveChannel={(id) => void handleRemoveChannel(id)}
+            onOpenChannelInFeed={(id) => {
+              setSelectedChannelId(id);
+              setActiveTab('feed');
+            }}
+          />
+        )}
 
         {activeTab === 'search' && (
           <>
@@ -587,16 +852,6 @@ export function App() {
                     {results.length} result{results.length === 1 ? '' : 's'}
                     {activeQuery ? ` for “${activeQuery}”` : ''}
                   </span>
-                  {searchSource && (
-                    <span className="source-tag">
-                      <Radio size={11} />
-                      {searchSource === 'youtube-api'
-                        ? 'YouTube API'
-                        : searchFallback
-                          ? 'yt-dlp fallback'
-                          : 'yt-dlp'}
-                    </span>
-                  )}
                 </div>
                 <TrackList
                   tracks={results}
@@ -613,57 +868,48 @@ export function App() {
             )}
 
             {!isSearching && results.length === 0 && (
-              <div className="empty-state">
-                <div className="empty-icon" aria-hidden="true">
-                  <Headphones size={26} />
-                </div>
-                <h2 className="empty-title">Listen with your screen locked</h2>
-                <p className="empty-desc">
-                  Search podcasts, mixes, lectures, or paste any YouTube video or playlist link to stream
-                  audio-only M4A with iOS lock-screen controls and SponsorBlock skipping.
-                </p>
-              </div>
-            )}
-          </>
-        )}
-
-        {activeTab === 'history' && (
-          <>
-            {recentlyPlayed.length > 0 ? (
               <>
-                <div className="section-header">
-                  <h2 className="section-label">Recently Played</h2>
-                  <button
-                    type="button"
-                    className="text-link-btn"
-                    onClick={() => {
-                      setRecentlyPlayed([]);
-                      saveRecentlyPlayed([]);
-                    }}
-                  >
-                    <Trash2 size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
-                    Clear
-                  </button>
-                </div>
-                <TrackList
-                  tracks={recentlyPlayed}
-                  currentVideoId={currentTrack?.videoId ?? null}
-                  isPlaying={audio.isPlaying}
-                  onPlay={playTrackNow}
-                  onPlayNext={handlePlayNext}
-                  onAddToQueue={handleAddToQueue}
-                />
+                {recentlyPlayed.length > 0 ? (
+                  <>
+                    <div className="section-header">
+                      <h2 className="section-label">
+                        <History size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                        Recently Played
+                      </h2>
+                      <button
+                        type="button"
+                        className="text-link-btn"
+                        onClick={() => {
+                          setRecentlyPlayed([]);
+                          saveRecentlyPlayed([]);
+                        }}
+                      >
+                        <Trash2 size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
+                        Clear
+                      </button>
+                    </div>
+                    <TrackList
+                      tracks={recentlyPlayed}
+                      currentVideoId={currentTrack?.videoId ?? null}
+                      isPlaying={audio.isPlaying}
+                      onPlay={playTrackNow}
+                      onPlayNext={handlePlayNext}
+                      onAddToQueue={handleAddToQueue}
+                    />
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <div className="empty-icon" aria-hidden="true">
+                      <Headphones size={26} />
+                    </div>
+                    <h2 className="empty-title">Search any YouTube audio</h2>
+                    <p className="empty-desc">
+                      Search podcasts, mixes, or paste any YouTube video or playlist link to stream M4A audio
+                      with lock-screen controls and SponsorBlock skipping.
+                    </p>
+                  </div>
+                )}
               </>
-            ) : (
-              <div className="empty-state">
-                <div className="empty-icon" aria-hidden="true">
-                  <History size={26} />
-                </div>
-                <h2 className="empty-title">No playback history yet</h2>
-                <p className="empty-desc">
-                  Tracks you play are saved locally on this device so you can jump back in anytime.
-                </p>
-              </div>
             )}
           </>
         )}
@@ -779,8 +1025,11 @@ export function App() {
           onThemeChange={setThemePreference}
           playbackRate={playbackRate}
           onSpeedChange={setPlaybackRate}
+          feedSettings={feedSettings}
+          onFeedSettingsChange={setFeedSettings}
           sponsorBlock={sponsorBlock}
           onSponsorBlockChange={setSponsorBlock}
+          onNotify={(kind, text) => pushToast({ kind, text })}
           onClose={() => setSettingsOpen(false)}
         />
       )}

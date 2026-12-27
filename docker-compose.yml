@@ -10,11 +10,16 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - YOUTUBE_API_KEY=${YOUTUBE_API_KEY:-}
+      - NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=256}
+      - DATA_DIR=/app/data
       - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-}
+      - FEED_MAX_AGE_HOURS=${FEED_MAX_AGE_HOURS:-72}
+      - FEED_POLL_INTERVAL_MS=${FEED_POLL_INTERVAL_MS:-300000}
       - YTDLP_PATH=/usr/local/bin/yt-dlp
       - FFMPEG_PATH=/usr/bin/ffmpeg
       - YTDLP_JS_RUNTIME=node
+      - YTDLP_PLAYER_CLIENTS=${YTDLP_PLAYER_CLIENTS:-tv_embedded,web_safari,ios,mweb}
+      - YTDLP_PROXY=${YTDLP_PROXY:-}
       - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
       - STREAM_CACHE_TTL_MS=${STREAM_CACHE_TTL_MS:-600000}
       - MAX_PLAYLIST_ITEMS=${MAX_PLAYLIST_ITEMS:-50}
@@ -28,11 +33,8 @@ services:
     tmpfs:
       - /tmp/sonora-sb-tmp:size=256m,mode=1777
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      test: ["CMD", "sh", "-c", "curl -fsS http://127.0.0.1:$${PORT:-3000}/api/health"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
-    # Optional: mount a Netscape cookies.txt if your server IP hits YouTube bot checks
-    # volumes:
-    #   - ./cookies.txt:/app/cookies.txt:ro

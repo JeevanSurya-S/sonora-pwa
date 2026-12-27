@@ -57,7 +57,7 @@ export function sanitizeCategories(input?: readonly string[]): SponsorBlockCateg
   return sorted.length > 0 ? sorted : [...SPONSORBLOCK_CATEGORIES];
 }
 
-const MAX_CACHE_ENTRIES = 500;
+const MAX_CACHE_ENTRIES = 250;
 
 export function createSponsorBlockService(
   config: AppConfig,

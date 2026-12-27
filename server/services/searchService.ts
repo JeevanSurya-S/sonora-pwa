@@ -1,9 +1,13 @@
 import type { AppConfig } from '../config.js';
 import type { PlaylistResponse, SearchResponse, Track } from '../../src/shared/types.js';
 import { buildYouTubeThumbnail, isValidPlaylistId, isValidVideoId } from '../../src/shared/youtubeUrl.js';
-import { parseIso8601Duration, parseYtDlpUploadDate } from '../../src/shared/format.js';
+import { parseYtDlpUploadDate } from '../../src/shared/format.js';
 import { AppError, classifyYtDlpError } from '../utils/errors.js';
 import type { ProcessRunner } from './processRunner.js';
+import type { CookiesService } from './cookiesService.js';
+import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
+
+export { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 
 export interface SearchOptions {
   limit?: number;
@@ -15,32 +19,6 @@ export interface SearchService {
   searchVideos(query: string, options?: SearchOptions): Promise<SearchResponse>;
   resolveVideo(videoId: string, signal?: AbortSignal): Promise<Track>;
   resolvePlaylist(playlistId: string, signal?: AbortSignal): Promise<PlaylistResponse>;
-}
-
-interface YtApiThumbnail {
-  url?: string;
-  width?: number;
-}
-
-interface YtApiSearchItem {
-  id?: { videoId?: string };
-  snippet?: {
-    title?: string;
-    channelTitle?: string;
-    publishedAt?: string;
-    thumbnails?: Record<string, YtApiThumbnail | undefined>;
-  };
-}
-
-interface YtApiVideoItem {
-  id?: string;
-  contentDetails?: { duration?: string };
-  snippet?: {
-    title?: string;
-    channelTitle?: string;
-    publishedAt?: string;
-    thumbnails?: Record<string, YtApiThumbnail | undefined>;
-  };
 }
 
 interface YtDlpEntry {
@@ -55,30 +33,6 @@ interface YtDlpEntry {
   upload_date?: string | null;
   release_timestamp?: number | null;
   timestamp?: number | null;
-  _type?: string;
-  ie_key?: string;
-}
-
-export function buildYtDlpBaseArgs(config: AppConfig): string[] {
-  const args: string[] = [];
-  if (config.ytdlpJsRuntime) {
-    args.push('--js-runtimes', config.ytdlpJsRuntime);
-  }
-  if (config.ytdlpCookiesFile) {
-    args.push('--cookies', config.ytdlpCookiesFile);
-  }
-  return args;
-}
-
-function pickApiThumbnail(videoId: string, thumbnails?: Record<string, YtApiThumbnail | undefined>): string {
-  return (
-    thumbnails?.maxres?.url ??
-    thumbnails?.standard?.url ??
-    thumbnails?.high?.url ??
-    thumbnails?.medium?.url ??
-    thumbnails?.default?.url ??
-    buildYouTubeThumbnail(videoId, 'hq')
-  );
 }
 
 function pickYtDlpThumbnail(videoId: string, entry: YtDlpEntry): string {
@@ -127,8 +81,7 @@ function parseNdjson(stdout: string): YtDlpEntry[] {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      const parsed = JSON.parse(trimmed) as YtDlpEntry;
-      entries.push(parsed);
+      entries.push(JSON.parse(trimmed) as YtDlpEntry);
     } catch {
       // Ignore non-JSON diagnostic lines emitted by yt-dlp
     }
@@ -146,135 +99,8 @@ function decodeOffsetToken(pageToken: string | undefined): number {
 export function createSearchService(
   config: AppConfig,
   runner: ProcessRunner,
-  fetchFn: typeof fetch = fetch,
+  cookiesService?: CookiesService,
 ): SearchService {
-  async function searchViaYouTubeApi(
-    query: string,
-    limit: number,
-    pageToken: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
-    searchUrl.searchParams.set('part', 'snippet');
-    searchUrl.searchParams.set('type', 'video');
-    searchUrl.searchParams.set('maxResults', String(limit));
-    searchUrl.searchParams.set('q', query);
-    searchUrl.searchParams.set('key', config.youtubeApiKey);
-    if (pageToken && !pageToken.startsWith('offset:')) {
-      searchUrl.searchParams.set('pageToken', pageToken);
-    }
-
-    const searchRes = await fetchFn(searchUrl, { signal });
-    if (!searchRes.ok) {
-      throw new Error(`YouTube search API returned HTTP ${searchRes.status}`);
-    }
-    const searchJson = (await searchRes.json()) as {
-      items?: YtApiSearchItem[];
-      nextPageToken?: string;
-    };
-
-    const rawItems = (searchJson.items ?? []).filter(
-      (item): item is YtApiSearchItem & { id: { videoId: string } } =>
-        Boolean(item.id?.videoId && isValidVideoId(item.id.videoId)),
-    );
-
-    const ids = rawItems.map((i) => i.id.videoId);
-    const detailsMap = new Map<string, YtApiVideoItem>();
-
-    if (ids.length > 0) {
-      const videosUrl = new URL('https://www.googleapis.com/youtube/v3/videos');
-      videosUrl.searchParams.set('part', 'contentDetails,snippet');
-      videosUrl.searchParams.set('id', ids.join(','));
-      videosUrl.searchParams.set('key', config.youtubeApiKey);
-
-      const videosRes = await fetchFn(videosUrl, { signal });
-      if (!videosRes.ok) {
-        throw new Error(`YouTube videos API returned HTTP ${videosRes.status}`);
-      }
-      const videosJson = (await videosRes.json()) as { items?: YtApiVideoItem[] };
-      for (const v of videosJson.items ?? []) {
-        if (v.id) detailsMap.set(v.id, v);
-      }
-    }
-
-    const items: Track[] = rawItems.map((item) => {
-      const id = item.id.videoId;
-      const details = detailsMap.get(id);
-      const snippet = details?.snippet ?? item.snippet;
-      return {
-        videoId: id,
-        title: (snippet?.title ?? 'Untitled audio').trim(),
-        channel: (snippet?.channelTitle ?? 'Unknown channel').trim(),
-        duration: parseIso8601Duration(details?.contentDetails?.duration),
-        thumbnail: pickApiThumbnail(id, snippet?.thumbnails),
-        publishedAt: snippet?.publishedAt ?? null,
-      };
-    });
-
-    const nextPageToken = searchJson.nextPageToken ?? null;
-    return {
-      query,
-      source: 'youtube-api',
-      fallbackUsed: false,
-      items,
-      nextPageToken,
-      hasMore: Boolean(nextPageToken),
-      limit,
-    };
-  }
-
-  async function searchViaYtDlp(
-    query: string,
-    limit: number,
-    pageToken: string | undefined,
-    fallbackUsed: boolean,
-    signal?: AbortSignal,
-  ): Promise<SearchResponse> {
-    const offset = decodeOffsetToken(pageToken);
-    const fetchCount = Math.min(offset + limit + 1, 150);
-    const safeQuery = query.replace(/[\r\n]+/g, ' ').trim();
-
-    const args = [
-      ...buildYtDlpBaseArgs(config),
-      '--dump-json',
-      '--flat-playlist',
-      '--no-warnings',
-      '--skip-download',
-      '--',
-      `ytsearch${fetchCount}:${safeQuery}`,
-    ];
-
-    const result = await runner.run(config.ytdlpPath, args, {
-      timeoutMs: config.processTimeoutMs,
-      signal,
-    });
-
-    if (result.exitCode !== 0 && !result.stdout.trim()) {
-      throw classifyYtDlpError(result.stderr, 'YouTube search failed via yt-dlp.');
-    }
-
-    const entries = parseNdjson(result.stdout);
-    const normalized: Track[] = [];
-    for (const entry of entries) {
-      const track = normalizeYtDlpEntry(entry);
-      if (track) normalized.push(track);
-    }
-
-    const pageItems = normalized.slice(offset, offset + limit);
-    const hasMore = normalized.length > offset + limit && offset + limit < 150;
-    const nextPageToken = hasMore ? `offset:${offset + limit}` : null;
-
-    return {
-      query: safeQuery,
-      source: 'yt-dlp',
-      fallbackUsed,
-      items: pageItems,
-      nextPageToken,
-      hasMore,
-      limit,
-    };
-  }
-
   return {
     async searchVideos(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
       const trimmed = query.trim();
@@ -283,18 +109,48 @@ export function createSearchService(
       }
 
       const limit = Math.max(1, Math.min(50, options.limit ?? 15));
-      const useApi = Boolean(config.youtubeApiKey) && !options.pageToken?.startsWith('offset:');
+      const offset = decodeOffsetToken(options.pageToken);
+      const fetchCount = Math.min(offset + limit + 1, 150);
+      const safeQuery = trimmed.replace(/[\r\n]+/g, ' ').trim();
 
-      if (useApi) {
-        try {
-          return await searchViaYouTubeApi(trimmed, limit, options.pageToken, options.signal);
-        } catch (err) {
-          if (options.signal?.aborted) throw err;
-          return searchViaYtDlp(trimmed, limit, undefined, true, options.signal);
-        }
+      const args = [
+        ...buildYtDlpBaseArgs(config, cookiesService),
+        '--dump-json',
+        '--flat-playlist',
+        '--no-warnings',
+        '--skip-download',
+        '--',
+        `ytsearch${fetchCount}:${safeQuery}`,
+      ];
+
+      const result = await runner.run(config.ytdlpPath, args, {
+        timeoutMs: config.processTimeoutMs,
+        signal: options.signal,
+      });
+
+      if (result.exitCode !== 0 && !result.stdout.trim()) {
+        throw classifyYtDlpError(result.stderr, 'YouTube search failed via yt-dlp.');
       }
 
-      return searchViaYtDlp(trimmed, limit, options.pageToken, false, options.signal);
+      const entries = parseNdjson(result.stdout);
+      const normalized: Track[] = [];
+      for (const entry of entries) {
+        const track = normalizeYtDlpEntry(entry);
+        if (track) normalized.push(track);
+      }
+
+      const pageItems = normalized.slice(offset, offset + limit);
+      const hasMore = normalized.length > offset + limit && offset + limit < 150;
+      const nextPageToken = hasMore ? `offset:${offset + limit}` : null;
+
+      return {
+        query: safeQuery,
+        source: 'yt-dlp',
+        items: pageItems,
+        nextPageToken,
+        hasMore,
+        limit,
+      };
     },
 
     async resolveVideo(videoId: string, signal?: AbortSignal): Promise<Track> {
@@ -302,36 +158,8 @@ export function createSearchService(
         throw new AppError(400, 'INVALID_ID', 'Invalid YouTube video ID.', false);
       }
 
-      if (config.youtubeApiKey) {
-        try {
-          const url = new URL('https://www.googleapis.com/youtube/v3/videos');
-          url.searchParams.set('part', 'contentDetails,snippet');
-          url.searchParams.set('id', videoId);
-          url.searchParams.set('key', config.youtubeApiKey);
-          const res = await fetchFn(url, { signal });
-          if (res.ok) {
-            const json = (await res.json()) as { items?: YtApiVideoItem[] };
-            const item = json.items?.[0];
-            if (!item) {
-              throw new AppError(404, 'UNAVAILABLE', 'This video is unavailable or removed.', false);
-            }
-            return {
-              videoId,
-              title: (item.snippet?.title ?? 'Untitled audio').trim(),
-              channel: (item.snippet?.channelTitle ?? 'Unknown channel').trim(),
-              duration: parseIso8601Duration(item.contentDetails?.duration),
-              thumbnail: pickApiThumbnail(videoId, item.snippet?.thumbnails),
-              publishedAt: item.snippet?.publishedAt ?? null,
-            };
-          }
-        } catch (err) {
-          if (err instanceof AppError) throw err;
-          // Fall through to yt-dlp
-        }
-      }
-
       const args = [
-        ...buildYtDlpBaseArgs(config),
+        ...buildYtDlpBaseArgs(config, cookiesService),
         '--no-playlist',
         '--dump-single-json',
         '--no-warnings',
@@ -378,7 +206,7 @@ export function createSearchService(
 
       const cap = config.maxPlaylistItems;
       const args = [
-        ...buildYtDlpBaseArgs(config),
+        ...buildYtDlpBaseArgs(config, cookiesService),
         '--flat-playlist',
         '--dump-single-json',
         '--no-warnings',
@@ -418,7 +246,8 @@ export function createSearchService(
         if (track) tracks.push(track);
       }
 
-      const truncated = tracks.length > cap || (typeof parsed.playlist_count === 'number' && parsed.playlist_count > cap);
+      const truncated =
+        tracks.length > cap || (typeof parsed.playlist_count === 'number' && parsed.playlist_count > cap);
       const items = tracks.slice(0, cap);
 
       return {
