@@ -1,10 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { ChannelSubscription, FeedError, FeedItem, FeedResponse } from '../../src/shared/types.js';
 import { buildYouTubeThumbnail, isValidChannelId, isValidVideoId } from '../../src/shared/youtubeUrl.js';
-import { parseYtDlpUploadDate } from '../../src/shared/format.js';
-import type { ProcessRunner } from './processRunner.js';
-import type { CookiesService } from './cookiesService.js';
-import { buildYtDlpBaseArgs } from './ytdlpArgs.js';
 
 export interface FeedQueryOptions {
   maxAgeHours?: number;
@@ -17,11 +13,12 @@ export interface FeedService {
   getFeed(channelIds: string[], options?: FeedQueryOptions): Promise<FeedResponse>;
 }
 
-const MAX_FEED_ITEMS = 250;
-const POLL_CONCURRENCY = 3;
+const MAX_CHANNELS_PER_REQUEST = 20;
+const MAX_FEED_ITEMS = 200;
+const POLL_CONCURRENCY = 4;
 const RSS_TIMEOUT_MS = 8000;
 const CACHE_TTL_MS = 4 * 60_000;
-const CACHE_MAX_ENTRIES = 300;
+const CACHE_MAX_ENTRIES = 200;
 
 function decodeXmlEntities(raw: string): string {
   return raw
@@ -31,8 +28,14 @@ function decodeXmlEntities(raw: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(Number.parseInt(h, 16)));
+    .replace(/&#(\d+);/g, (_m, n) => {
+      const code = Number.parseInt(n, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => {
+      const code = Number.parseInt(h, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
 }
 
 function extractTag(block: string, tagName: string): string {
@@ -47,9 +50,6 @@ function extractAttr(block: string, tagName: string, attrName: string): string {
   return m?.[1] ? decodeXmlEntities(m[1]).trim() : '';
 }
 
-/**
- * Parses YouTube public Atom RSS XML into normalized FeedItem entries.
- */
 export function parseYouTubeAtomFeed(xml: string, channel: ChannelSubscription): FeedItem[] {
   const items: FeedItem[] = [];
   const entryRegex = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
@@ -73,9 +73,8 @@ export function parseYouTubeAtomFeed(xml: string, channel: ChannelSubscription):
     const linkHref = extractAttr(entry, 'link', 'href');
     const isShort = /\/shorts\//i.test(linkHref) || /#shorts\b/i.test(title);
 
-    const parsedDate = published && !Number.isNaN(Date.parse(published))
-      ? new Date(published).toISOString()
-      : null;
+    const parsedDate =
+      published && !Number.isNaN(Date.parse(published)) ? new Date(published).toISOString() : null;
 
     items.push({
       videoId,
@@ -94,89 +93,19 @@ export function parseYouTubeAtomFeed(xml: string, channel: ChannelSubscription):
   return items;
 }
 
-interface YtDlpFlatEntry {
-  id?: string;
-  title?: string;
-  channel?: string;
-  uploader?: string;
-  duration?: number | null;
-  thumbnail?: string | null;
-  thumbnails?: Array<{ url?: string; width?: number }>;
-  upload_date?: string | null;
-  timestamp?: number | null;
-  release_timestamp?: number | null;
-  url?: string;
-}
-
-function parseYtDlpFeedOutput(stdout: string, channel: ChannelSubscription): FeedItem[] {
-  const items: FeedItem[] = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let entry: YtDlpFlatEntry;
-    try {
-      entry = JSON.parse(trimmed) as YtDlpFlatEntry;
-    } catch {
-      continue;
-    }
-    const videoId = typeof entry.id === 'string' ? entry.id.trim() : '';
-    if (!isValidVideoId(videoId)) continue;
-
-    let publishedAt = parseYtDlpUploadDate(entry.upload_date);
-    if (!publishedAt && typeof entry.release_timestamp === 'number' && entry.release_timestamp > 0) {
-      publishedAt = new Date(entry.release_timestamp * 1000).toISOString();
-    } else if (!publishedAt && typeof entry.timestamp === 'number' && entry.timestamp > 0) {
-      publishedAt = new Date(entry.timestamp * 1000).toISOString();
-    }
-
-    let thumb = buildYouTubeThumbnail(videoId, 'hq');
-    if (entry.thumbnails && entry.thumbnails.length > 0) {
-      const sorted = [...entry.thumbnails]
-        .filter((t): t is { url: string; width?: number } => Boolean(t.url))
-        .sort((a, b) => (b.width ?? 0) - (a.width ?? 0));
-      const best = sorted.find((t) => (t.width ?? 0) <= 640) ?? sorted[0];
-      if (best?.url) thumb = best.url.startsWith('//') ? `https:${best.url}` : best.url;
-    } else if (entry.thumbnail) {
-      thumb = entry.thumbnail.startsWith('//') ? `https:${entry.thumbnail}` : entry.thumbnail;
-    }
-
-    const title = (entry.title ?? 'Untitled audio').trim();
-    const duration =
-      typeof entry.duration === 'number' && Number.isFinite(entry.duration) && entry.duration > 0
-        ? Math.floor(entry.duration)
-        : 0;
-    const isShort =
-      /\/shorts\//i.test(entry.url ?? '') || /#shorts\b/i.test(title) || (duration > 0 && duration <= 60);
-
-    items.push({
-      videoId,
-      title,
-      channel: (entry.channel ?? entry.uploader ?? channel.title).trim(),
-      channelId: channel.channelId,
-      channelHandle: channel.handle,
-      channelAvatar: channel.avatar,
-      duration,
-      thumbnail: thumb,
-      publishedAt,
-      isShort,
-    });
-  }
-  return items;
-}
-
 export function createFeedService(
   config: AppConfig,
-  runner: ProcessRunner,
-  cookiesService?: CookiesService,
   fetchFn: typeof fetch = fetch,
+  nowFn: () => number = Date.now,
 ): FeedService {
   const cache = new Map<string, { at: number; items: FeedItem[] }>();
 
-  /** Only items with a real publish date inside the window; undated items are dropped. */
-  function withinWindow(items: FeedItem[], maxAgeHours: number): FeedItem[] {
-    const cutoffMs = maxAgeHours > 0 ? Date.now() - maxAgeHours * 3_600_000 : 0;
+  /** Drops items missing a valid publishedAt or older than maxAgeHours. */
+  function withinWindow(items: FeedItem[], maxAgeHours: number, nowMs: number): FeedItem[] {
+    const cutoffMs = maxAgeHours > 0 ? nowMs - maxAgeHours * 3_600_000 : 0;
     return items.filter((item) => {
-      const ts = item.publishedAt ? Date.parse(item.publishedAt) : NaN;
+      if (!item.publishedAt) return false;
+      const ts = Date.parse(item.publishedAt);
       return Number.isFinite(ts) && ts >= cutoffMs;
     });
   }
@@ -209,7 +138,7 @@ export function createFeedService(
     }
   }
 
-  async function fetchChannelFeed(
+  async function fetchChannelRss(
     channel: ChannelSubscription,
     excludeShorts: boolean,
     signal?: AbortSignal,
@@ -218,7 +147,7 @@ export function createFeedService(
       ? channel.channelId.slice(2)
       : channel.channelId;
 
-    // Try UULF (long-form uploads excluding Shorts) when requested; fall back to full channel_id RSS
+    // Use UULF playlist by default to exclude Shorts server-side at YouTube
     if (excludeShorts) {
       const longFormUrl = `https://www.youtube.com/feeds/videos.xml?playlist_id=UULF${encodeURIComponent(idWithoutUc)}`;
       const lf = await fetchRss(longFormUrl, signal);
@@ -233,29 +162,7 @@ export function createFeedService(
       return parseYouTubeAtomFeed(rss.body, channel);
     }
 
-    // Automatic fallback to yt-dlp --flat-playlist
-    const args = [
-      ...buildYtDlpBaseArgs(config, cookiesService),
-      '--flat-playlist',
-      '--dump-json',
-      '--playlist-end',
-      '15',
-      '--no-warnings',
-      '--skip-download',
-      '--',
-      `https://www.youtube.com/channel/${channel.channelId}/videos`,
-    ];
-
-    const result = await runner.run(config.ytdlpPath, args, {
-      timeoutMs: config.processTimeoutMs,
-      signal,
-    });
-
-    if (result.exitCode !== 0 && !result.stdout.trim()) {
-      throw new Error(result.stderr.trim().split('\n')[0] || 'RSS and yt-dlp feed fetch failed');
-    }
-
-    return parseYtDlpFeedOutput(result.stdout, channel);
+    throw new Error(`YouTube RSS returned HTTP ${rss.status || 'network error'}`);
   }
 
   async function cachedChannelFeed(
@@ -263,10 +170,11 @@ export function createFeedService(
     excludeShorts: boolean,
     force: boolean,
     signal?: AbortSignal,
-  ): Promise<FeedItem[]> {
+  ): Promise<{ items: FeedItem[]; warning?: string }> {
     const key = `${channelId}:${excludeShorts}`;
     const hit = cache.get(key);
-    if (hit && !force && Date.now() - hit.at < CACHE_TTL_MS) return hit.items;
+    const nowMs = nowFn();
+    if (hit && !force && nowMs - hit.at < CACHE_TTL_MS) return { items: hit.items };
 
     const channel: ChannelSubscription = {
       channelId,
@@ -276,26 +184,37 @@ export function createFeedService(
       url: `https://www.youtube.com/channel/${channelId}`,
       addedAt: '',
     };
+
     try {
-      const items = await fetchChannelFeed(channel, excludeShorts, signal);
+      const items = await fetchChannelRss(channel, excludeShorts, signal);
       cache.delete(key);
-      cache.set(key, { at: Date.now(), items });
-      if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
-      return items;
+      cache.set(key, { at: nowMs, items });
+      if (cache.size > CACHE_MAX_ENTRIES) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
+      return { items };
     } catch (err) {
-      if (hit) return hit.items; // keep the last good list through a temporary outage
+      const msg = err instanceof Error ? err.message : 'Feed fetch failed';
+      if (hit) {
+        return { items: hit.items, warning: `Showing cached uploads (${msg})` };
+      }
       throw err;
     }
   }
 
   return {
     async getFeed(channelIds, options = {}) {
+      const nowMs = nowFn();
       const maxAgeHours =
         typeof options.maxAgeHours === 'number' && Number.isFinite(options.maxAgeHours) && options.maxAgeHours >= 0
           ? options.maxAgeHours
           : config.feedMaxAgeHours;
       const excludeShorts = options.excludeShorts ?? true;
-      const ids = [...new Set(channelIds.filter(isValidChannelId))].slice(0, 100);
+      const ids = [...new Set(channelIds.map((id) => id.trim()).filter(isValidChannelId))].slice(
+        0,
+        MAX_CHANNELS_PER_REQUEST,
+      );
       const errors: FeedError[] = [];
       const byId = new Map<string, FeedItem>();
 
@@ -303,8 +222,11 @@ export function createFeedService(
         await Promise.all(
           ids.slice(i, i + POLL_CONCURRENCY).map(async (id) => {
             try {
-              const items = await cachedChannelFeed(id, excludeShorts, options.force === true, options.signal);
-              for (const item of items) byId.set(item.videoId, item);
+              const result = await cachedChannelFeed(id, excludeShorts, options.force === true, options.signal);
+              for (const item of result.items) byId.set(item.videoId, item);
+              if (result.warning) {
+                errors.push({ channelId: id, title: id, error: result.warning });
+              }
             } catch (err) {
               errors.push({
                 channelId: id,
@@ -316,14 +238,13 @@ export function createFeedService(
         );
       }
 
-      let items = withinWindow([...byId.values()], maxAgeHours);
+      let items = withinWindow([...byId.values()], maxAgeHours, nowMs);
       if (excludeShorts) items = items.filter((item) => !item.isShort);
       items.sort((a, b) => Date.parse(b.publishedAt!) - Date.parse(a.publishedAt!));
 
       return {
         items: items.slice(0, MAX_FEED_ITEMS),
-        lastRefreshedAt: new Date().toISOString(),
-        polling: false,
+        lastRefreshedAt: new Date(nowMs).toISOString(),
         maxAgeHours,
         excludeShorts,
         channelCount: ids.length,

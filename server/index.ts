@@ -4,7 +4,7 @@ const { app, config, cleanup } = createApp();
 
 const server = app.listen(config.port, '0.0.0.0', () => {
   console.log(
-    `[sonora] listening on http://0.0.0.0:${config.port} (maxAge=${config.feedMaxAgeHours}h, proxy=${config.ytdlpProxy ? 'on' : 'off'})`,
+    `[sonora] listening on http://0.0.0.0:${config.port} (maxAge=${config.feedMaxAgeHours}h, relay=${config.relaySecret ? 'on' : 'off'}, cap=${config.relayDailyMbCap}MB/day)`,
   );
 });
 

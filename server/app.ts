@@ -2,25 +2,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { loadConfig, type AppConfig } from './config.js';
-import { defaultProcessRunner, type ProcessRunner } from './services/processRunner.js';
-import { createCookiesService, type CookiesService } from './services/cookiesService.js';
 import { createChannelService, type ChannelService } from './services/channelService.js';
 import { createFeedService, type FeedService } from './services/feedService.js';
 import { createSearchService, type SearchService } from './services/searchService.js';
-import { createPodcastService, type PodcastService } from './services/podcastService.js';
+import { createInstancesService, type InstancesService } from './services/instancesService.js';
+import { createRelayService, type RelayService } from './services/relayService.js';
 import { createApiRouter } from './routes/api.js';
 import { AppError } from './utils/errors.js';
 
 export interface AppOverrides {
   config?: AppConfig;
-  runner?: ProcessRunner;
-  cookiesService?: CookiesService;
   channelService?: ChannelService;
   feedService?: FeedService;
   searchService?: SearchService;
-  podcastService?: PodcastService;
+  instancesService?: InstancesService;
+  relayService?: RelayService;
   fetchFn?: typeof fetch;
   lookupFn?: (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+  nowFn?: () => number;
 }
 
 export interface CreatedApp {
@@ -31,30 +30,36 @@ export interface CreatedApp {
 
 export function createApp(overrides: AppOverrides = {}): CreatedApp {
   const config = overrides.config ?? loadConfig();
-  const runner = overrides.runner ?? defaultProcessRunner;
   const fetchFn = overrides.fetchFn ?? fetch;
 
-  const cookiesService = overrides.cookiesService ?? createCookiesService(config);
-  const channelService = overrides.channelService ?? createChannelService(config, runner, cookiesService, fetchFn);
-  const feedService = overrides.feedService ?? createFeedService(config, runner, cookiesService, fetchFn);
-  const searchService = overrides.searchService ?? createSearchService(config, runner, cookiesService, fetchFn);
-  const podcastService =
-    overrides.podcastService ??
-    createPodcastService({ fetchFn, lookupFn: overrides.lookupFn });
+  const channelService = overrides.channelService ?? createChannelService(fetchFn);
+  const feedService = overrides.feedService ?? createFeedService(config, fetchFn, overrides.nowFn);
+  const searchService = overrides.searchService ?? createSearchService(fetchFn);
+  const instancesService =
+    overrides.instancesService ??
+    createInstancesService(config, fetchFn, overrides.lookupFn, overrides.nowFn);
+  const relayService =
+    overrides.relayService ??
+    createRelayService({
+      config,
+      fetchFn,
+      lookupFn: overrides.lookupFn,
+      nowFn: overrides.nowFn,
+    });
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '512kb' }));
+  app.set('trust proxy', 1);
 
-  // Lightweight security & CORS headers
+  // Security headers
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     if (config.allowedOrigin) {
       res.setHeader('Access-Control-Allow-Origin', config.allowedOrigin);
-      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, X-Stream-Mode');
+      res.setHeader('Access-Control-Allow-Headers', 'Range, Content-Type, X-Sonora-Key');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Accept-Ranges, X-Sonora-Relay-Remaining');
     }
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -63,16 +68,26 @@ export function createApp(overrides: AppOverrides = {}): CreatedApp {
     next();
   });
 
+  // Mount locked-down stateless relay BEFORE express.json() so raw protobuf bodies pass through intact
+  app.all(
+    '/api/relay',
+    express.raw({ type: '*/*', limit: '1mb' }),
+    (req: Request, res: Response, next: NextFunction) => {
+      relayService.handle(req, res).catch(next);
+    },
+  );
+
+  app.use(express.json({ limit: '512kb' }));
+
   app.use(
     '/api',
     createApiRouter({
       config,
-      runner,
       searchService,
       channelService,
       feedService,
-      podcastService,
-      cookiesService,
+      instancesService,
+      relayService,
     }),
   );
 
