@@ -1,0 +1,38 @@
+services:
+  sonora:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: sonora
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - YOUTUBE_API_KEY=${YOUTUBE_API_KEY:-}
+      - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-}
+      - YTDLP_PATH=/usr/local/bin/yt-dlp
+      - FFMPEG_PATH=/usr/bin/ffmpeg
+      - YTDLP_JS_RUNTIME=node
+      - YTDLP_COOKIES_FILE=${YTDLP_COOKIES_FILE:-}
+      - STREAM_CACHE_TTL_MS=${STREAM_CACHE_TTL_MS:-600000}
+      - MAX_PLAYLIST_ITEMS=${MAX_PLAYLIST_ITEMS:-50}
+      - SPONSORBLOCK_API_URL=${SPONSORBLOCK_API_URL:-https://sponsor.ajay.app}
+      - SPONSORBLOCK_CACHE_TTL_MS=${SPONSORBLOCK_CACHE_TTL_MS:-1800000}
+      - SPONSORBLOCK_EMPTY_CACHE_TTL_MS=${SPONSORBLOCK_EMPTY_CACHE_TTL_MS:-600000}
+      - SPONSORBLOCK_TIMEOUT_MS=${SPONSORBLOCK_TIMEOUT_MS:-4000}
+      - SPONSORBLOCK_TMP_DIR=/tmp/sonora-sb-tmp
+      - SPONSORBLOCK_TMP_TTL_MS=${SPONSORBLOCK_TMP_TTL_MS:-900000}
+      - SPONSORBLOCK_TMP_MAX_ENTRIES=${SPONSORBLOCK_TMP_MAX_ENTRIES:-8}
+    tmpfs:
+      - /tmp/sonora-sb-tmp:size=256m,mode=1777
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    # Optional: mount a Netscape cookies.txt if your server IP hits YouTube bot checks
+    # volumes:
+    #   - ./cookies.txt:/app/cookies.txt:ro

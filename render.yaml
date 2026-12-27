@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sonora-pwa
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: YTDLP_JS_RUNTIME
+        value: node
+      - key: SPONSORBLOCK_TMP_DIR
+        value: /tmp/sonora-sb-tmp

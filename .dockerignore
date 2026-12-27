@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+coverage
+.git
+.env
+.env.*
+!.env.example
+*.log
+tmp
+cookies.txt
+tests
