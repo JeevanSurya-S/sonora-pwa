@@ -1476,3 +1476,8 @@
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+
+a.track-main-tap {
+  text-decoration: none;
+  color: inherit;
+}
